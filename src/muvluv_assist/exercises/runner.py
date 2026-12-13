@@ -64,6 +64,7 @@ _AUTO_FORMATION_POINTS: dict[str, tuple[int, int]] = {
 
 _ZERO_ATTEMPTS_RE = re.compile(r"\b0\s*(?:attempts?|/\s*[1-9]\d*)\b", re.IGNORECASE)
 _STUCK_REPEAT_LIMIT = 25
+_MAX_COMBAT_SKIP_CLICKS = 20
 
 
 def _is_real_int(val: Any) -> bool:
@@ -117,6 +118,7 @@ class ExercisesRunner:
         self._auto_form_done: bool = False
         self._empty_team_auto_pending: bool = False
         self._combat_wait_logged: bool = False
+        self._combat_skip_clicks: int = 0
         self._unknown_wait_logged: bool = False
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
@@ -597,6 +599,16 @@ class ExercisesRunner:
                 )
             return "WAIT"
 
+        if isinstance(self._tick_live_state, dict):
+            raw_outcome = self._tick_live_state.get("last_battle_outcome")
+            if str(raw_outcome or "").strip():
+                if not self._combat_wait_logged:
+                    self._combat_wait_logged = True
+                    self.logger.debug(
+                        f"[Exercises #{self.run_num}] Combat ended (outcome={raw_outcome!r}) -> waiting for result overlay"
+                    )
+                return "WAIT"
+
         can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
             self.input_ctrl, "trigger_battle_skip"
         )
@@ -679,7 +691,8 @@ class ExercisesRunner:
             self.stopped = True
             return "STOP"
 
-        src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
+        retry_key = "result_retry" if self._ui_btn("result_retry") is not None else "next"
+        src = self._click_node(hwnd, client_size, retry_key, _NEXT_CTA_PT)
         if src is None:
             return "WAIT"
         self._defeat_count += 1
@@ -886,6 +899,7 @@ class ExercisesRunner:
         self._unknown_wait_logged = False
         if obs.state != ScreenState.COMBAT:
             self._combat_wait_logged = False
+            self._combat_skip_clicks = 0
         if obs.state != ScreenState.EXERCISES:
             self._difficulty_cycle_steps = 0
 
@@ -925,6 +939,25 @@ class ExercisesRunner:
             return "WAIT"
 
         action_result = handler()
+        if obs.state == ScreenState.COMBAT and action_result == "Combat -> SKIP":
+            self._combat_skip_clicks += 1
+            if self._combat_skip_clicks >= _MAX_COMBAT_SKIP_CLICKS:
+                stall_img, _ = _ensure_frame()
+                if stall_img is not None:
+                    stall_path = self.logger.save_stall_frame(
+                        stall_img, "exercises_stuck_combat"
+                    )
+                    self.logger.status(
+                        f"[Exercises #{self.run_num}] Stuck clicking Combat SKIP "
+                        f"{self._combat_skip_clicks}x (saved {stall_path.name}) -> stopping"
+                    )
+                else:
+                    self.logger.status(
+                        f"[Exercises #{self.run_num}] Stuck clicking Combat SKIP "
+                        f"{self._combat_skip_clicks}x -> stopping"
+                    )
+                self.stopped = True
+                return "STOP"
         if action_result in ("WAIT", "STOP", "PAUSED") or obs.state == ScreenState.COMBAT:
             self._last_action_key = None
             self._same_action_count = 0

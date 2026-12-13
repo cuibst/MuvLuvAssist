@@ -74,6 +74,7 @@ _DAILY_TOWER_ORDER: tuple[str, ...] = (
     "cute",
     "all_attributes",
 )
+_MAX_COMBAT_SKIP_CLICKS = 20
 
 
 class SimulationRunner:
@@ -134,6 +135,7 @@ class SimulationRunner:
         self._auto_form_done_for_stage: bool = False
         self._empty_team_auto_pending: bool = False
         self._combat_wait_logged: bool = False
+        self._combat_skip_clicks: int = 0
         self._unknown_wait_logged: bool = False
         self._last_action_key: tuple[ScreenState, str] | None = None
         self._same_action_count: int = 0
@@ -662,6 +664,16 @@ class SimulationRunner:
                 )
             return "WAIT"
 
+        if isinstance(self._tick_live_state, dict):
+            raw_outcome = self._tick_live_state.get("last_battle_outcome")
+            if str(raw_outcome or "").strip():
+                if not self._combat_wait_logged:
+                    self._combat_wait_logged = True
+                    self.logger.debug(
+                        f"[Sim #{self.run_num}] Combat ended (outcome={raw_outcome!r}) -> waiting for result overlay"
+                    )
+                return "WAIT"
+
         can_bridge_skip = getattr(self.cfg.window, "bypass_skip_lock", False) and hasattr(
             self.input_ctrl, "trigger_battle_skip"
         )
@@ -729,27 +741,29 @@ class SimulationRunner:
 
     def _handle_defeat(self, hwnd: int, client_size: tuple[int, int]) -> str:
         self._last_skip_click_at = None
-        self._defeat_count_on_stage += 1
-        if self._defeat_count_on_stage > self.cfg.simulation.max_defeat_retries:
+        if self._defeat_count_on_stage >= self.cfg.simulation.max_defeat_retries:
+            btn_src = self._click_node(hwnd, client_size, "result_home", (140, 935))
+            if btn_src is None:
+                return "WAIT"
             if self.cfg.simulation.tower == "daily_then_all" and self._advance_tower_or_stop():
                 self._pending_tower_switch = True
-                btn_src = self._click_node(hwnd, client_size, "result_home", (140, 935))
-                if btn_src is None:
-                    return "WAIT"
                 self.logger.status(
                     f"[Sim #{self.run_num}] [{btn_src}] Defeat limit reached -> returning Home for {self.active_tower}"
                 )
                 return f"Defeat limit -> {self.active_tower}"
             self.logger.status(
                 f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] "
-                f"DEFEAT limit reached ({self.cfg.simulation.max_defeat_retries} retries) -> stopping cleanly"
+                f"[{btn_src}] DEFEAT limit reached ({self.cfg.simulation.max_defeat_retries} retries) "
+                "-> returning Home & stopping cleanly"
             )
             self.stopped = True
             return "STOP"
 
-        btn_src = self._click_node(hwnd, client_size, "next", _NEXT_CTA_PT)
+        retry_key = "result_retry" if self._ui_btn("result_retry") is not None else "next"
+        btn_src = self._click_node(hwnd, client_size, retry_key, _NEXT_CTA_PT)
         if btn_src is None:
             return "WAIT"
+        self._defeat_count_on_stage += 1
         self.logger.status(
             f"[Sim #{self.run_num} | {self.active_tower} | Stage {self._stage_str()}] "
             f"[{btn_src}] DEFEAT ({self._defeat_count_on_stage}/{self.cfg.simulation.max_defeat_retries}) -> retrying"
@@ -910,6 +924,7 @@ class SimulationRunner:
         self._unknown_wait_logged = False
         if obs.state != ScreenState.COMBAT:
             self._combat_wait_logged = False
+            self._combat_skip_clicks = 0
 
         self._update_panel(obs.state.value)
 
@@ -942,6 +957,25 @@ class SimulationRunner:
             return "WAIT"
 
         action_result = handler()
+        if obs.state == ScreenState.COMBAT and action_result == "Combat -> SKIP":
+            self._combat_skip_clicks += 1
+            if self._combat_skip_clicks >= _MAX_COMBAT_SKIP_CLICKS:
+                stall_img, _ = _ensure_frame()
+                if stall_img is not None:
+                    stall_path = self.logger.save_stall_frame(
+                        stall_img, "sim_stuck_combat"
+                    )
+                    self.logger.status(
+                        f"[Sim #{self.run_num}] Stuck clicking Combat SKIP "
+                        f"{self._combat_skip_clicks}x (saved {stall_path.name}) -> stopping"
+                    )
+                else:
+                    self.logger.status(
+                        f"[Sim #{self.run_num}] Stuck clicking Combat SKIP "
+                        f"{self._combat_skip_clicks}x -> stopping"
+                    )
+                self.stopped = True
+                return "STOP"
         if action_result in ("WAIT", "STOP", "PAUSED") or obs.state == ScreenState.COMBAT:
             self._last_action_key = None
             self._same_action_count = 0
