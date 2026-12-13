@@ -555,3 +555,120 @@ def test_screen_navigator_reports_stuck_after_repeated_edge_failures(tmp_path: P
         assert wait_step.status == NavStatus.WAIT
     finally:
         logger.close()
+
+
+def test_screen_navigator_prefers_exact_edge_button_path_over_generic_role(tmp_path: Path) -> None:
+    graph = NavigationGraph.load_default()
+    logger = _make_logger(tmp_path)
+    try:
+        spy = SpyBridgeInput()
+        nav = ScreenNavigator(graph, spy, logger)
+
+        # Edge from ShopTopWindow -> Home has role="closebutton" (or if another edge had role="popup_close")
+        # and button_path="Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton".
+        # Simulate a graph with an edge whose generic role points to a wrong button in ui_match.buttons,
+        # while the exact/suffix edge.button_path is present under a different key ("close_x") in button_paths.
+        custom_graph = NavigationGraph(
+            nodes={
+                "ShopTopWindow": graph.nodes["ShopTopWindow"],
+                "Home": graph.nodes["Home"],
+            },
+            edges=(
+                NavEdge(
+                    src="ShopTopWindow",
+                    dst="Home",
+                    role="popup_close",
+                    button_path="Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                    fallback_xy=(1800, 60),
+                    cost=1,
+                    kind="close_modal",
+                ),
+            ),
+        )
+        custom_nav = ScreenNavigator(custom_graph, spy, logger)
+
+        # Avoid modal unwind branch by testing a forward edge from Home -> QuestTop
+        # where ui_match.buttons["quest_tab"] points to a stale/wrong path, while
+        # button_paths["alt_role"] has the exact edge.button_path.
+        forward_graph = NavigationGraph(
+            nodes={
+                "Home": graph.nodes["Home"],
+                "QuestTop": graph.nodes["QuestTop"],
+            },
+            edges=(
+                NavEdge(
+                    src="Home",
+                    dst="QuestTop",
+                    role="quest_tab",
+                    button_path="FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                    fallback_xy=(1147, 946),
+                    cost=1,
+                    kind="tab",
+                ),
+            ),
+        )
+        fwd_nav = ScreenNavigator(forward_graph, spy, logger)
+        loc = ResolvedLocation(
+            node_id="Home",
+            screen_state=ScreenState.OUTSIDE_MAZE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.OUTSIDE_MAZE,
+                node_id="Home",
+                buttons={
+                    "quest_tab": (100, 100),
+                    "exact_match_key": (1147, 946),
+                },
+                button_paths={
+                    "quest_tab": "WrongPanel/QuestButton",
+                    "exact_match_key": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                },
+            ),
+        )
+        res = fwd_nav.step_toward("QuestTop", loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res.status == NavStatus.STEPPED
+        assert spy.button_clicks[-1] == (
+            "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+            (1147, 946),
+            CANONICAL_SIZE,
+        )
+
+        # Also test close_modal edge target resolution directly via _resolve_edge_target
+        close_loc = ResolvedLocation(
+            node_id="ShopTopWindow",
+            screen_state=ScreenState.OUTSIDE_MAZE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.OUTSIDE_MAZE,
+                node_id="ShopTopWindow",
+                buttons={
+                    "popup_close": (50, 50),
+                    "close_x": (1800, 60),
+                },
+                button_paths={
+                    "popup_close": "Other/WrongClose",
+                    "close_x": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                },
+            ),
+        )
+        resolved_path, resolved_pt = custom_nav._resolve_edge_target(
+            custom_graph.edges[0],
+            close_loc,
+        )
+        assert resolved_path == "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton"
+        assert resolved_pt == (1800, 60)
+
+        # Fallback to edge.role when no exact/suffix path matches
+        fallback_loc = ResolvedLocation(
+            node_id="Home",
+            screen_state=ScreenState.OUTSIDE_MAZE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.OUTSIDE_MAZE,
+                node_id="Home",
+                buttons={"quest_tab": (1140, 940)},
+                button_paths={"quest_tab": "DifferentLayout/QuestTab"},
+            ),
+        )
+        fb_path, fb_pt = nav._resolve_edge_target(forward_graph.edges[0], fallback_loc)
+        assert fb_path == "DifferentLayout/QuestTab"
+        assert fb_pt == (1140, 940)
+    finally:
+        logger.close()

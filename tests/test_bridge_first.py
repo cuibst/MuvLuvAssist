@@ -2090,3 +2090,398 @@ def test_result_nav_takes_precedence_over_exercises_and_skip():
     assert mission_match.state == ScreenState.OUTSIDE_MAZE
     assert mission_match.node_id == "Mission"
 
+
+def test_ui_graph_live_wings_encounter_outcome_and_maze_phase_scoping():
+    # Exact replay of live Wings EncounterOutcome payload:
+    # nav.active_node="GameUi/Maze", maze.phase="EncounterOutcome",
+    # OutcomeContainer/.../Button Variant Next,
+    # Selections/SelectionContainer2/Container/Selection2 "Leave",
+    # DecisionLayout/Selections/SelectionContainer1/Selection1 "Risk it",
+    # plus a stale lower-order Next button and hidden sibling RestButton.
+    wings_outcome_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Maze",
+            "active_window": None,
+            "ui_stack": [
+                {"type": "Scene", "key": "Home"},
+                {"type": "Component", "key": "GameUi/Maze"},
+            ],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Next Button",
+                "path": "SafeArea/GameUi/Maze/SomeOtherPanel/Next Button",
+                "text": "Next",
+                "x": 100,
+                "y": 100,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Selection1",
+                "path": "SafeArea/GameUi/Maze/DecisionLayout/Selections/SelectionContainer1/Selection1",
+                "text": "Risk it",
+                "x": 1200,
+                "y": 420,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+            {
+                "name": "Selection2",
+                "path": "SafeArea/GameUi/Maze/DecisionLayout/Selections/SelectionContainer2/Container/Selection2",
+                "text": "Leave",
+                "x": 1200,
+                "y": 560,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+            {
+                "name": "RestButton",
+                "path": "SafeArea/GameUi/Maze/Event/Choices/RestButton",
+                "text": "Rest",
+                "x": 1350,
+                "y": 420,
+                "canvas_order": 5,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant Next",
+                "path": "SafeArea/GameUi/Maze/OutcomeContainer/Footer/Button Variant Next",
+                "text": "Next",
+                "x": 1720,
+                "y": 997,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+        ],
+    }
+    wings_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {"phase": "EncounterOutcome", "area": 25, "ore": 110},
+    }
+    match = resolve_ui_graph(wings_outcome_ui, wings_state)
+    assert match.state == ScreenState.EVENT
+    assert match.node_id == "MazeEvent"
+    assert "leave" not in match.buttons
+    assert "next" in match.buttons
+    assert match.buttons["next"] == (1720, 997)
+    assert (
+        match.button_paths["next"]
+        == "SafeArea/GameUi/Maze/OutcomeContainer/Footer/Button Variant Next"
+    )
+
+    # Rest only triggers when phase == "EncounterDecision" and NOT has_outcome_container
+    rest_decision_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Maze",
+            "active_window": None,
+            "ui_stack": [{"type": "Component", "key": "GameUi/Maze"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "RestButton",
+                "path": "SafeArea/GameUi/Maze/Event/Choices/RestButton",
+                "text": "Rest",
+                "x": 1350,
+                "y": 420,
+                "interactable": True,
+            },
+        ],
+    }
+    rest_match = resolve_ui_graph(
+        rest_decision_ui,
+        {"ok": True, "in_battle": False, "maze": {"phase": "EncounterDecision"}},
+    )
+    assert rest_match.state == ScreenState.REST
+    assert rest_match.node_id == "MazeRest"
+
+    # Tier 5 (nav missing): authoritative maze.phase wins over hidden sibling panels
+    hidden_sibling_ui = {
+        "ok": True,
+        "buttons": [
+            {
+                "name": "TakeOreBtn",
+                "path": "HiddenPanel/TakeOreBtn",
+                "text": "Take Ore",
+                "x": 500,
+                "y": 500,
+                "interactable": True,
+            },
+            {
+                "name": "SelectRouteBtn",
+                "path": "HiddenPanel/SelectRouteBtn",
+                "text": "Select Route",
+                "x": 600,
+                "y": 600,
+                "interactable": True,
+            },
+        ],
+    }
+    tier5_shop = resolve_ui_graph(
+        hidden_sibling_ui,
+        {"ok": True, "in_battle": False, "maze": {"phase": "Shop"}},
+    )
+    assert tier5_shop.state == ScreenState.SHOP
+    assert tier5_shop.node_id == "MazeShop"
+
+    # GameUi/Maze with active combat skip resolves COMBAT
+    maze_combat_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Maze",
+            "active_window": None,
+            "ui_stack": [{"type": "Component", "key": "GameUi/Maze"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            },
+        ],
+    }
+    combat_match = resolve_ui_graph(
+        maze_combat_ui,
+        {"ok": True, "in_battle": True, "maze": {"phase": "Battle"}},
+    )
+    assert combat_match.state == ScreenState.COMBAT
+    assert combat_match.node_id == "Combat"
+
+
+def test_ui_graph_scopes_skip_volunteer_retry_and_close_buttons():
+    # 1. Non-battle skip buttons must NOT map to combat "skip"
+    episode_skip_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Episode",
+            "active_window": None,
+            "ui_stack": [],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "SkipButton",
+                "path": "SafeArea/GameUi/Episode/Controls/SkipButton",
+                "text": "Skip",
+                "x": 1800,
+                "y": 60,
+                "interactable": True,
+            },
+        ],
+    }
+    ep_match = resolve_ui_graph(episode_skip_ui)
+    assert ep_match.state == ScreenState.OUTSIDE_MAZE
+    assert "skip" not in ep_match.buttons
+
+    gacha_skip_ui = {
+        "ok": True,
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "SafeArea/GameUi/Gacha/Cutscene/Skip Button",
+                "text": "Skip",
+                "x": 1800,
+                "y": 60,
+                "interactable": True,
+            },
+        ],
+    }
+    assert "skip" not in resolve_ui_graph(gacha_skip_ui).buttons
+
+    # Minimal unit-test fixture without hierarchy path still maps "skip"
+    minimal_skip_ui = {
+        "ok": True,
+        "buttons": [{"name": "", "path": "", "text": "SKIP", "x": 1807, "y": 94, "interactable": True}],
+    }
+    assert resolve_ui_graph(minimal_skip_ui).buttons["skip"] == (1807, 94)
+
+    # 2. PresentBox / Mission "Collect All" / "Do All" must NOT map to volunteer_*
+    present_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/PresentBox",
+            "active_window": None,
+            "ui_stack": [],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "CollectAllBtn",
+                "path": "SafeArea/GameUi/PresentBox/Footer/CollectAllBtn",
+                "text": "Collect All",
+                "x": 1500,
+                "y": 900,
+                "interactable": True,
+            },
+            {
+                "name": "DoAllBtn",
+                "path": "SafeArea/GameUi/Mission/Footer/DoAllBtn",
+                "text": "Do All",
+                "x": 1300,
+                "y": 900,
+                "interactable": True,
+            },
+        ],
+    }
+    pres_match = resolve_ui_graph(present_ui)
+    assert "volunteer_collect_all" not in pres_match.buttons
+    assert "volunteer_do_all" not in pres_match.buttons
+
+    # Minimal fixture without mission/present path still maps volunteer_*
+    minimal_vol_ui = {
+        "ok": True,
+        "buttons": [
+            {"name": "", "path": "", "text": "Collect All", "x": 960, "y": 870, "interactable": True},
+            {"name": "", "path": "", "text": "Do All", "x": 1300, "y": 870, "interactable": True},
+        ],
+    }
+    min_vol_match = resolve_ui_graph(minimal_vol_ui)
+    assert min_vol_match.buttons["volunteer_collect_all"] == (960, 870)
+    assert min_vol_match.buttons["volunteer_do_all"] == (1300, 870)
+
+    # 3. Bare "Retry" without has_result_nav must NOT map to result_retry
+    non_result_retry_ui = {
+        "ok": True,
+        "buttons": [
+            {
+                "name": "ChoiceBtn",
+                "path": "SafeArea/GameUi/SomeModal/ChoiceBtn",
+                "text": "Retry",
+                "x": 960,
+                "y": 600,
+                "interactable": True,
+            },
+        ],
+    }
+    assert "result_retry" not in resolve_ui_graph(non_result_retry_ui).buttons
+
+    result_retry_flag_ui = {
+        "ok": True,
+        "has_result_nav": True,
+        "buttons": [
+            {"name": "", "path": "", "text": "Retry", "x": 1720, "y": 935, "interactable": True},
+        ],
+    }
+    assert resolve_ui_graph(result_retry_flag_ui).buttons["result_retry"] == (1720, 935)
+
+    # 4. CloseButton / Close Scale Button -> close_x (without hijacking AutoPartyWindow)
+    shop_close_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "Home",
+            "active_window": "GameUi/ShopTopWindow",
+            "ui_stack": [{"type": "Scene", "key": "Home"}],
+            "window_stack": [{"type": "Window", "key": "GameUi/ShopTopWindow"}],
+        },
+        "buttons": [
+            {
+                "name": "CloseButton",
+                "path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                "text": "",
+                "x": 1800,
+                "y": 60,
+                "interactable": True,
+            },
+        ],
+    }
+    shop_close_match = resolve_ui_graph(shop_close_ui)
+    assert shop_close_match.buttons["close_x"] == (1800, 60)
+    assert shop_close_match.buttons["popup_close"] == (1800, 60)
+
+    buff_close_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/PartyBuffDetailWindow",
+            "active_window": "GameUi/PartyBuffDetailWindow",
+            "ui_stack": [],
+            "window_stack": [{"type": "Window", "key": "GameUi/PartyBuffDetailWindow"}],
+        },
+        "buttons": [
+            {
+                "name": "Close Scale Button",
+                "path": "Overlay Canvas/SafeArea/GameUi/PartyBuffDetailWindow/Close Scale Button",
+                "text": "",
+                "x": 1440,
+                "y": 150,
+                "interactable": True,
+            },
+        ],
+    }
+    buff_match = resolve_ui_graph(buff_close_ui)
+    assert buff_match.buttons["close_x"] == (1440, 150)
+    assert buff_match.buttons["popup_close"] == (1440, 150)
+
+    autoparty_close_ui = {
+        "ok": True,
+        "buttons": [
+            {
+                "name": "CloseButton",
+                "path": "SafeArea/GameUi/AutoPartyWindow/CloseButton",
+                "text": "",
+                "x": 1400,
+                "y": 200,
+                "interactable": True,
+            },
+        ],
+    }
+    ap_match = resolve_ui_graph(autoparty_close_ui)
+    assert ap_match.state == ScreenState.QUEST_PREP
+    assert ap_match.buttons["close_x"] == (1400, 200)
+    assert "popup_close" not in ap_match.buttons
+
+    # 5. Unstacked RewardModalWindow (active_window=None) over QuestTop resolves PROMO_POPUP
+    unstacked_reward_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/QuestTop",
+            "active_window": None,
+            "ui_stack": [
+                {"type": "Scene", "key": "Home"},
+                {"type": "Component", "key": "GameUi/QuestTop"},
+            ],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Maze",
+                "path": "GameUi/QuestTop/Container/Maze/Maze",
+                "text": "Maze Dive",
+                "x": 1590,
+                "y": 325,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+            {
+                "name": "Ok Button Variant",
+                "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "OK",
+                "x": 960,
+                "y": 900,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    reward_match = resolve_ui_graph(unstacked_reward_ui)
+    assert reward_match.state == ScreenState.PROMO_POPUP
+    assert reward_match.node_id == "RewardModalWindow"
+
+

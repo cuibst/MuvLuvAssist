@@ -106,22 +106,25 @@ class ScreenNavigator:
     ) -> tuple[str, tuple[int, int] | None]:
         ui_match = location.ui_match
         if ui_match is not None:
+            if edge.button_path:
+                edge_path_low = edge.button_path.strip().lower()
+                for role_key, raw_path in ui_match.button_paths.items():
+                    if raw_path.strip().lower() == edge_path_low:
+                        pt = ui_match.buttons.get(role_key) or edge.fallback_xy
+                        return raw_path, pt
+                for role_key, raw_path in ui_match.button_paths.items():
+                    path_low = raw_path.strip().lower()
+                    if (
+                        path_low.endswith("/" + edge_path_low)
+                        or edge_path_low.endswith("/" + path_low)
+                    ):
+                        pt = ui_match.buttons.get(role_key) or edge.fallback_xy
+                        return raw_path, pt
             if edge.role and edge.role in ui_match.buttons:
                 return (
                     ui_match.button_paths.get(edge.role, edge.button_path),
                     ui_match.buttons[edge.role],
                 )
-            if edge.button_path:
-                edge_path_low = edge.button_path.strip().lower()
-                for role_key, raw_path in ui_match.button_paths.items():
-                    path_low = raw_path.strip().lower()
-                    if (
-                        path_low == edge_path_low
-                        or path_low.endswith("/" + edge_path_low)
-                        or edge_path_low.endswith("/" + path_low)
-                    ):
-                        pt = ui_match.buttons.get(role_key) or edge.fallback_xy
-                        return raw_path, pt
         return edge.button_path, edge.fallback_xy
 
     def _find_modal_close(

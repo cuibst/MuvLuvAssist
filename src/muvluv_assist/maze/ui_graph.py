@@ -25,6 +25,22 @@ _NAV_KEY_ALIASES: dict[str, str] = {
     "Battle": "Combat",
 }
 
+_NON_BATTLE_SKIP_TOKENS: tuple[str, ...] = (
+    "episode",
+    "story",
+    "scenario",
+    "gacha",
+    "idleactivity",
+    "timesaving",
+    "cutscene",
+    "dialogue",
+)
+_NON_BATTLE_SKIP_NODES: frozenset[str] = frozenset(
+    {"Episode", "Gacha", "IdleActivityWindow", "Home", "QuestTop"}
+)
+_NON_VOLUNTEER_TOKENS: tuple[str, ...] = ("mission", "present", "mail", "gift")
+_NON_VOLUNTEER_NODES: frozenset[str] = frozenset({"Mission", "EventMission", "PresentBox"})
+
 _NODE_TO_SCREEN_STATE: dict[str, ScreenState] = {
     "Title": ScreenState.TITLE_SCREEN,
     "Home": ScreenState.OUTSIDE_MAZE,
@@ -130,6 +146,7 @@ class _UiContext:
     has_result_nav: bool
     has_exercises_ui: bool
     has_maze_mode_window: bool
+    has_outcome_container: bool
 
 
 def _parse_int_text(txt: str) -> int | None:
@@ -157,10 +174,28 @@ def _extract_nav_stack(items: Any) -> tuple[str, ...]:
 def _resolve_maze_phase(
     maze_phase: str,
     mapped: dict[str, tuple[int, int]],
+    *,
+    has_outcome_container: bool = False,
 ) -> tuple[ScreenState, str]:
-    if maze_phase in ("EncounterDecision", "EncounterOutcome") and "rest" in mapped:
+    if has_outcome_container or maze_phase == "EncounterOutcome":
+        return ScreenState.EVENT, "MazeEvent"
+    if maze_phase == "EncounterDecision" and "rest" in mapped:
         return ScreenState.REST, "MazeRest"
     return _MAZE_PHASE_NODES[maze_phase]
+
+
+def _resolve_maze_buttons_fallback(
+    mapped: dict[str, tuple[int, int]],
+) -> tuple[ScreenState, str] | None:
+    if "rest" in mapped:
+        return ScreenState.REST, "MazeRest"
+    if "take_ore" in mapped:
+        return ScreenState.EVENT, "MazeEvent"
+    if "leave" in mapped:
+        return ScreenState.SHOP, "MazeShop"
+    if "select_route" in mapped:
+        return ScreenState.SELECT_ROUTE, "MazeRouteSelection"
+    return None
 
 
 def _extract_entries_and_context(
@@ -177,6 +212,7 @@ def _extract_entries_and_context(
     has_result_nav = False
     has_exercises_ui = False
     has_maze_mode_window = False
+    has_outcome_container = False
 
     scale_x = 1.0
     scale_y = 1.0
@@ -224,6 +260,8 @@ def _extract_entries_and_context(
             has_raw_modal = True
         if "result navigation" in path:
             has_result_nav = True
+        if "outcomecontainer" in path:
+            has_outcome_container = True
         if "schooltacticalexercise" in path or name in (
             "scale button variant preparation",
             "scale button variant exchange",
@@ -251,6 +289,7 @@ def _extract_entries_and_context(
         has_result_nav=has_result_nav,
         has_exercises_ui=has_exercises_ui,
         has_maze_mode_window=has_maze_mode_window,
+        has_outcome_container=has_outcome_container,
     )
     return entries, ctx
 
@@ -277,6 +316,17 @@ def resolve_ui_graph(
         else None
     )
     entries, ctx = _extract_entries_and_context(btns, screen_size=screen_size)
+
+    raw_nav = ui_payload.get("nav")
+    if not isinstance(raw_nav, dict) and isinstance(state_payload, dict):
+        raw_nav = state_payload.get("nav")
+    nav = raw_nav if isinstance(raw_nav, dict) else None
+    nav_in_transition = bool(nav and nav.get("in_transition") is True)
+    nav_stack = _extract_nav_stack(nav.get("ui_stack")) if nav else ()
+    window_stack = _extract_nav_stack(nav.get("window_stack")) if nav else ()
+    norm_active_window = normalize_nav_key(nav.get("active_window")) if nav else None
+    norm_active_node = normalize_nav_key(nav.get("active_node")) if nav else None
+    has_result_nav_active = ctx.has_result_nav or (ui_payload.get("has_result_nav") is True)
 
     by_text: dict[str, tuple[int, int]] = {}
     mapped: dict[str, tuple[int, int]] = {}
@@ -368,14 +418,22 @@ def resolve_ui_graph(
         elif (
             "result navigation/replay button" in path
             or name in ("replay button", "replaybutton")
-            or txt == "retry"
+            or (txt == "retry" and has_result_nav_active)
         ):
             _setdefault_btn("result_retry", (x, y), raw_path)
         elif name == "homebutton" or "footerframe/homebuttoncontainer/homebutton" in path:
             _setdefault_btn("home_tab", (x, y), raw_path)
-        elif txt == "collect all" or (is_volunteer_btn and name == "ok button variant"):
+        elif (is_volunteer_btn and name == "ok button variant") or (
+            txt == "collect all"
+            and not any(tok in path for tok in _NON_VOLUNTEER_TOKENS)
+            and norm_active_node not in _NON_VOLUNTEER_NODES
+        ):
             _setdefault_btn("volunteer_collect_all", (x, y), raw_path)
-        elif txt == "do all" or (is_volunteer_btn and name == "custom first button"):
+        elif (is_volunteer_btn and name == "custom first button") or (
+            txt == "do all"
+            and not any(tok in path for tok in _NON_VOLUNTEER_TOKENS)
+            and norm_active_node not in _NON_VOLUNTEER_NODES
+        ):
             _setdefault_btn("volunteer_do_all", (x, y), raw_path)
         elif (
             name == "scale button variant update"
@@ -421,7 +479,11 @@ def resolve_ui_graph(
             _setdefault_btn("idle_close", (x, y), raw_path)
         elif txt == "prepare" or "preparationbutton" in path:
             _setdefault_btn("prepare", (x, y), raw_path)
-        elif txt == "skip" or name == "skip button" or "navigation hud/skip button" in path:
+        elif "navigation hud/skip button" in path or (
+            (txt == "skip" or name == "skip button")
+            and not any(tok in path for tok in _NON_BATTLE_SKIP_TOKENS)
+            and norm_active_node not in _NON_BATTLE_SKIP_NODES
+        ):
             _setdefault_btn("skip", (x, y), raw_path)
         elif txt == "select route":
             _setdefault_btn("select_route", (x, y), raw_path)
@@ -429,10 +491,12 @@ def resolve_ui_graph(
             _setdefault_btn("take_ore", (x, y), raw_path)
         elif txt == "rest" and ("rest" in name or "rest" in path):
             _setdefault_btn("rest", (x, y), raw_path)
-        elif txt == "leave":
+        elif txt == "leave" and "selection" not in path and "decisionlayout" not in path:
             _setdefault_btn("leave", (x, y), raw_path)
         elif txt == "done":
             _setdefault_btn("done", (x, y), raw_path)
+        elif "outcomecontainer" in path and (txt == "next" or "next" in name):
+            _set_btn("next", (x, y), raw_path)
         elif txt == "next" or name == "next button":
             _setdefault_btn("next", (x, y), raw_path)
         elif name == "backbutton" or "headerui/lefttop/title/backbutton" in path:
@@ -461,7 +525,7 @@ def resolve_ui_graph(
             _set_btn("popup_close", (x, y), raw_path)
         elif txt in ("close", "ok"):
             _setdefault_btn("popup_close", (x, y), raw_path)
-        elif "dialogclosebutton" in name:
+        elif "dialogclosebutton" in name or name in ("closebutton", "close scale button"):
             _setdefault_btn("close_x", (x, y), raw_path)
         elif ("left" in name or "prev" in name) and (
             "arrow" in name or "area" in path or "lobby" in path or "select" in path
@@ -501,16 +565,6 @@ def resolve_ui_graph(
     active_screen_norm = normalize_nav_key(ui_payload.get("active_screen"))
     maze_phase = str(((state_payload or {}).get("maze") or {}).get("phase") or "")
 
-    raw_nav = ui_payload.get("nav")
-    if not isinstance(raw_nav, dict) and isinstance(state_payload, dict):
-        raw_nav = state_payload.get("nav")
-    nav = raw_nav if isinstance(raw_nav, dict) else None
-    nav_in_transition = bool(nav and nav.get("in_transition") is True)
-    nav_stack = _extract_nav_stack(nav.get("ui_stack")) if nav else ()
-    window_stack = _extract_nav_stack(nav.get("window_stack")) if nav else ()
-    norm_active_window = normalize_nav_key(nav.get("active_window")) if nav else None
-    norm_active_node = normalize_nav_key(nav.get("active_node")) if nav else None
-
     raw_outcome = (state_payload or {}).get("last_battle_outcome")
     if raw_outcome is None:
         raw_outcome = ui_payload.get("last_battle_outcome")
@@ -526,7 +580,6 @@ def resolve_ui_graph(
     )
     battle_type_norm = (battle_type or "").lower()
 
-    has_result_nav_active = ctx.has_result_nav or (ui_payload.get("has_result_nav") is True)
     has_result_signals = (
         "next" in mapped
         or "result_retry" in mapped
@@ -565,25 +618,44 @@ def resolve_ui_graph(
         else:
             inferred_state = ScreenState.OUTSIDE_MAZE
         inferred_node_id = norm_active_window
-    elif norm_active_node is not None and norm_active_node in _NODE_TO_SCREEN_STATE:
-        if norm_active_node == "Combat":
-            if "skip" not in mapped and maze_phase in _MAZE_PHASE_NODES:
-                inferred_state, inferred_node_id = _resolve_maze_phase(maze_phase, mapped)
-            elif "skip" not in mapped and "rest" in mapped:
-                inferred_state, inferred_node_id = ScreenState.REST, "MazeRest"
-            elif "skip" not in mapped and "take_ore" in mapped:
-                inferred_state, inferred_node_id = ScreenState.EVENT, "MazeEvent"
-            elif "skip" not in mapped and "leave" in mapped:
-                inferred_state, inferred_node_id = ScreenState.SHOP, "MazeShop"
-            elif "skip" not in mapped and "select_route" in mapped:
-                inferred_state, inferred_node_id = ScreenState.SELECT_ROUTE, "MazeRouteSelection"
-            elif (
-                "skip" not in mapped
-                and state_payload is not None
-                and state_payload.get("in_battle") is False
-                and bool(outcome)
-            ):
-                inferred_state, inferred_node_id = None, None
+    elif ctx.has_reward_modal and ("popup_close" in mapped or "close_x" in mapped):
+        inferred_state = ScreenState.PROMO_POPUP
+        inferred_node_id = "RewardModalWindow"
+    elif norm_active_node == "Maze" or (
+        norm_active_node is not None and norm_active_node in _NODE_TO_SCREEN_STATE
+    ):
+        if norm_active_node == "Maze":
+            if "skip" not in mapped and (ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES):
+                inferred_state, inferred_node_id = _resolve_maze_phase(
+                    maze_phase,
+                    mapped,
+                    has_outcome_container=ctx.has_outcome_container,
+                )
+            elif "skip" in mapped or ((in_battle or maze_phase == "Battle") and not outcome):
+                inferred_state, inferred_node_id = ScreenState.COMBAT, "Combat"
+            else:
+                btn_match = _resolve_maze_buttons_fallback(mapped)
+                if btn_match is not None:
+                    inferred_state, inferred_node_id = btn_match
+        elif norm_active_node == "Combat":
+            if "skip" not in mapped and (ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES):
+                inferred_state, inferred_node_id = _resolve_maze_phase(
+                    maze_phase,
+                    mapped,
+                    has_outcome_container=ctx.has_outcome_container,
+                )
+            elif "skip" not in mapped:
+                btn_match = _resolve_maze_buttons_fallback(mapped)
+                if btn_match is not None:
+                    inferred_state, inferred_node_id = btn_match
+                elif (
+                    state_payload is not None
+                    and state_payload.get("in_battle") is False
+                    and bool(outcome)
+                ):
+                    inferred_state, inferred_node_id = None, None
+                else:
+                    inferred_state, inferred_node_id = ScreenState.COMBAT, "Combat"
             else:
                 inferred_state, inferred_node_id = ScreenState.COMBAT, "Combat"
         else:
@@ -623,6 +695,12 @@ def resolve_ui_graph(
     elif "explore" in mapped or "sim_deploy" in mapped or ctx.has_auto_party:
         inferred_state = ScreenState.QUEST_PREP
         inferred_node_id = "AutoPartyWindow" if ctx.has_auto_party else "QuestPreparation"
+    elif ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES:
+        inferred_state, inferred_node_id = _resolve_maze_phase(
+            maze_phase,
+            mapped,
+            has_outcome_container=ctx.has_outcome_container,
+        )
     elif "select_route" in mapped:
         inferred_state = ScreenState.SELECT_ROUTE
         inferred_node_id = "MazeRouteSelection"
@@ -638,8 +716,6 @@ def resolve_ui_graph(
     elif "leave" in mapped:
         inferred_state = ScreenState.SHOP
         inferred_node_id = "MazeShop"
-    elif maze_phase in _MAZE_PHASE_NODES:
-        inferred_state, inferred_node_id = _resolve_maze_phase(maze_phase, mapped)
     elif "skip" in mapped or ((in_battle or active_screen == "battle") and not outcome):
         inferred_state = ScreenState.COMBAT
         inferred_node_id = "Combat"
