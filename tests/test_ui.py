@@ -1241,4 +1241,137 @@ def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, mon
         win.close()
 
 
+def test_dropdown_and_completer_light_palette_and_qss(tmp_path: Path):
+    from PySide6.QtGui import QColor, QPalette
+    from muvluv_assist.ui import app as ui_app
+    from muvluv_assist.ui import theme
+
+    def _luma(color: QColor) -> float:
+        return 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+
+    app = _qt_app()
+
+    qss = theme.build_app_qss("", "", "")
+    for selector in (
+        "QComboBox QAbstractItemView",
+        "QListView",
+        "QComboBox QAbstractItemView::item",
+        "QComboBox QAbstractItemView::item:hover",
+        "QComboBox QAbstractItemView::item:selected",
+        "QComboBoxPrivateContainer",
+    ):
+        assert selector in qss
+
+    # Extract the QComboBox QAbstractItemView / QListView rule block
+    combo_view_block_start = qss.index("QComboBox QAbstractItemView")
+    combo_view_block_end = qss.index("}", combo_view_block_start)
+    combo_view_block = qss[combo_view_block_start:combo_view_block_end]
+    assert "background-color: #eef8fd;" in combo_view_block
+    assert "color: #122638;" in combo_view_block
+    assert "QListView" in combo_view_block
+
+    container_start = qss.index("QComboBoxPrivateContainer")
+    container_end = qss.index("}", container_start)
+    container_block = qss[container_start:container_end]
+    assert "background-color: #eef8fd;" in container_block
+    assert "color: #122638;" in container_block
+
+    palette = theme.build_light_palette()
+    assert isinstance(palette, QPalette)
+    assert _luma(palette.color(QPalette.ColorRole.Base)) > 200
+    assert _luma(palette.color(QPalette.ColorRole.Window)) > 200
+    assert _luma(palette.color(QPalette.ColorRole.Text)) < 80
+    assert _luma(palette.color(QPalette.ColorRole.WindowText)) < 80
+
+    class _FakeApp:
+        def __init__(self) -> None:
+            self.style_name = ""
+            self.applied_palette: QPalette | None = None
+            self.applied_font = None
+            self.applied_qss = ""
+            self.props: dict[str, object] = {}
+
+        def style(self):
+            return None
+
+        def setStyle(self, name: str) -> None:
+            self.style_name = name
+
+        def setProperty(self, name: str, value: object) -> None:
+            self.props[name] = value
+
+        def property(self, name: str):
+            return self.props.get(name)
+
+        def palette(self) -> QPalette:
+            if self.applied_palette is not None:
+                return self.applied_palette
+            dark = QPalette()
+            dark.setColor(QPalette.ColorRole.Base, QColor("#111111"))
+            dark.setColor(QPalette.ColorRole.Window, QColor("#111111"))
+            dark.setColor(QPalette.ColorRole.Text, QColor("#ffffff"))
+            return dark
+
+        def setPalette(self, pal: QPalette) -> None:
+            self.applied_palette = pal
+
+        def font(self):
+            return self.applied_font
+
+        def setFont(self, f) -> None:
+            self.applied_font = f
+
+        def styleSheet(self) -> str:
+            return self.applied_qss
+
+        def setStyleSheet(self, s: str) -> None:
+            self.applied_qss = s
+
+    theme.apply_app_theme(None)
+    fake_app = _FakeApp()
+    theme.apply_app_theme(fake_app, qss)  # type: ignore[arg-type]
+    assert fake_app.style_name.lower() == "fusion"
+    assert fake_app.applied_palette is not None
+    assert fake_app.applied_qss == qss
+
+    full_qss = theme.build_app_qss(
+        ui_app._CHECK_SVG,
+        ui_app._CHEVRON_SVG,
+        ui_app._CHEVRON_UP_SVG,
+        glass_alpha=theme.GLASS_ALPHA,
+    )
+    theme.apply_app_theme(app, full_qss)
+    assert (
+        app.style().name().lower() == "fusion"
+        or app.property("_ml_fusion_applied") is True
+    )
+    assert _luma(app.palette().color(QPalette.ColorRole.Base)) > 200
+    assert _luma(app.palette().color(QPalette.ColorRole.Text)) < 80
+    assert "QComboBox QAbstractItemView" in app.styleSheet()
+
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        win.show()
+        app.processEvents()
+
+        sim_view_pal = win.sim_tower_combo.view().palette()
+        assert _luma(sim_view_pal.color(QPalette.ColorRole.Base)) > 200
+        assert _luma(sim_view_pal.color(QPalette.ColorRole.Window)) > 200
+        assert _luma(sim_view_pal.color(QPalette.ColorRole.Text)) < 80
+        assert _luma(sim_view_pal.color(QPalette.ColorRole.WindowText)) < 80
+
+        completer = win.relic_search_combo.completer()
+        assert completer is not None
+        popup_pal = completer.popup().palette()
+        assert _luma(popup_pal.color(QPalette.ColorRole.Base)) > 200
+        assert _luma(popup_pal.color(QPalette.ColorRole.Window)) > 200
+        assert _luma(popup_pal.color(QPalette.ColorRole.Text)) < 80
+        assert _luma(popup_pal.color(QPalette.ColorRole.WindowText)) < 80
+    finally:
+        win.close()
+
+
+
 

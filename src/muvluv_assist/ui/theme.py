@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
 
 DEFAULT_WINDOW_SIZE = (960, 600)
@@ -269,12 +269,35 @@ QComboBox::down-arrow {{
     width: 10px;
     height: 10px;
 }}
-QComboBox QAbstractItemView {{
+QComboBox QAbstractItemView,
+QListView {{
     background-color: #eef8fd;
+    color: #122638;
     border: 1px solid #7fc3e2;
     border-radius: 4px;
     selection-background-color: #bce8f7;
     selection-color: #0e2438;
+    outline: none;
+}}
+QComboBox QAbstractItemView::item {{
+    background-color: #eef8fd;
+    color: #122638;
+    padding: 3px 6px;
+    outline: none;
+}}
+QComboBox QAbstractItemView::item:hover {{
+    background-color: #dceefd;
+    color: #0e2438;
+}}
+QComboBox QAbstractItemView::item:selected {{
+    background-color: #bce8f7;
+    color: #0e2438;
+}}
+QComboBoxPrivateContainer {{
+    background-color: #eef8fd;
+    color: #122638;
+    border: 1px solid #7fc3e2;
+    outline: none;
 }}
 QListWidget {{
     background-color: rgba(244, 251, 255, 200);
@@ -456,13 +479,63 @@ QPlainTextEdit#LogText {{
 """
 
 
+def build_light_palette() -> QPalette:
+    """Build an explicit light palette so Windows Dark Mode never bleeds into popups."""
+    palette = QPalette()
+    surface_light = QColor("#eef8fd")
+    surface_alt = QColor("#dceefd")
+    text_dark = QColor("#122638")
+    highlight_bg = QColor("#bce8f7")
+    highlight_fg = QColor("#0e2438")
+
+    palette.setColor(QPalette.ColorRole.Window, surface_alt)
+    palette.setColor(QPalette.ColorRole.Base, surface_light)
+    palette.setColor(QPalette.ColorRole.AlternateBase, surface_alt)
+    palette.setColor(QPalette.ColorRole.Button, surface_alt)
+    palette.setColor(QPalette.ColorRole.ToolTipBase, surface_light)
+
+    palette.setColor(QPalette.ColorRole.Text, text_dark)
+    palette.setColor(QPalette.ColorRole.WindowText, text_dark)
+    palette.setColor(QPalette.ColorRole.ButtonText, text_dark)
+    palette.setColor(QPalette.ColorRole.ToolTipText, text_dark)
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#4f6c84"))
+
+    palette.setColor(QPalette.ColorRole.Highlight, highlight_bg)
+    palette.setColor(QPalette.ColorRole.HighlightedText, highlight_fg)
+    return palette
+
+
 def apply_app_font(app: QApplication | None) -> None:
     """Apply the default monospace font to the QApplication instance."""
     if app is None:
         return
     font = QFont("Cascadia Mono", 9)
     font.setStyleHint(QFont.StyleHint.Monospace)
-    app.setFont(font)
+    if app.font() != font:
+        app.setFont(font)
+
+
+def apply_app_theme(app: QApplication | None, qss: str | None = None) -> None:
+    """Force light Fusion style, palette, font, and optional stylesheet on QApplication."""
+    if app is None:
+        return
+    current_style = app.style()
+    style_cls = current_style.metaObject().className() if current_style is not None else ""
+    already_fusion = (
+        current_style is not None and current_style.name().lower() == "fusion"
+    ) or (
+        style_cls == "QStyleSheetStyle" and app.property("_ml_fusion_applied") is True
+    )
+    if not already_fusion:
+        app.setStyle("Fusion")
+    if app.property("_ml_fusion_applied") is not True:
+        app.setProperty("_ml_fusion_applied", True)
+    palette = build_light_palette()
+    if app.palette() != palette:
+        app.setPalette(palette)
+    apply_app_font(app)
+    if qss and app.styleSheet() != qss:
+        app.setStyleSheet(qss)
 
 
 def apply_no_focus(widget: QWidget) -> None:
