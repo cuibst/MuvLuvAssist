@@ -46,6 +46,7 @@ public class Plugin : BasePlugin
     internal static PropertyInfo TuneUpCategoryProp = null;
     internal static PropertyInfo TuneUpMagnificationProp = null;
     internal static volatile string LastBattleOutcome = null;
+    internal static volatile string LastBattleType = null;
     internal static volatile object LiveBattleController = null;
     internal static volatile object LiveHudOverseer = null;
     internal static volatile bool BattleSkipArmed = false;
@@ -2022,6 +2023,8 @@ public class BridgeBehaviour : MonoBehaviour
             active_screen = activeScreen,
             in_battle = inBattle,
             last_battle_outcome = Plugin.LastBattleOutcome,
+            last_battle_type = Plugin.LastBattleType,
+            nav = ReadGameNavigatorObject(activeScreen),
             maze = new
             {
                 area,
@@ -2123,6 +2126,7 @@ public class BridgeBehaviour : MonoBehaviour
         for (int i = 0; i < canvasPairs.Count; i++)
             canvasOut.Add(new { name = canvasPairs[i].Key, sorting_order = canvasPairs[i].Value });
 
+        bool hasResultNav = false;
         var buttonsOut = new List<object>();
         try
         {
@@ -2143,6 +2147,9 @@ public class BridgeBehaviour : MonoBehaviour
                             continue;
 
                         var canvas = btn.GetComponentInParent<Canvas>();
+                        int canvasOrder = canvas != null
+                            ? (canvas.rootCanvas != null ? canvas.rootCanvas.sortingOrder : canvas.sortingOrder)
+                            : 0;
                         Camera cam = null;
                         if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
                             cam = canvas.worldCamera;
@@ -2157,6 +2164,8 @@ public class BridgeBehaviour : MonoBehaviour
 
                         string txt = ExtractButtonText(btn.gameObject);
                         string hPath = BuildHierarchyPath(btn.transform, 4);
+                        if (!hasResultNav && hPath != null && hPath.IndexOf("Result Navigation", StringComparison.OrdinalIgnoreCase) >= 0)
+                            hasResultNav = true;
                         buttonsOut.Add(new
                         {
                             name = btn.gameObject.name,
@@ -2164,6 +2173,7 @@ public class BridgeBehaviour : MonoBehaviour
                             text = txt,
                             x = px,
                             y = py,
+                            canvas_order = canvasOrder,
                             interactable = true
                         });
                     }
@@ -2176,15 +2186,282 @@ public class BridgeBehaviour : MonoBehaviour
             Plugin.LogSource?.LogError("ReadUiJson.buttons failed: " + ex.Message);
         }
 
+        if (!hasResultNav)
+        {
+            try
+            {
+                var rns = UnityEngine.Object.FindObjectsOfType<Assets.Battle.Hud.ResultNavigation>(false);
+                if (rns != null)
+                {
+                    for (int i = 0; i < rns.Length; i++)
+                    {
+                        var rn = rns[i];
+                        if (rn != null && rn.gameObject != null && rn.gameObject.activeInHierarchy && rn.isActiveAndEnabled)
+                        {
+                            hasResultNav = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         return JsonSerializer.Serialize(new
         {
             ok = true,
             active_screen = activeScreen,
             screen_width = screenW,
             screen_height = screenH,
+            nav = ReadGameNavigatorObject(activeScreen),
+            has_result_nav = hasResultNav,
             canvases = canvasOut,
             buttons = buttonsOut
         });
+    }
+
+    private static Type _cachedGameNavType;
+    private static MemberInfo _uiStackMember;
+    private static MemberInfo _windowStackMember;
+    private static MemberInfo _opInProcessMember;
+
+    private static MemberInfo FindStaticMember(Type type, string name)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        var prop = type.GetProperty(name, flags);
+        if (prop != null)
+            return prop;
+        return type.GetField(name, flags);
+    }
+
+    private static object ReadStaticMemberValue(MemberInfo member)
+    {
+        if (member is PropertyInfo prop)
+            return prop.GetValue(null);
+        if (member is FieldInfo field)
+            return field.GetValue(null);
+        return null;
+    }
+
+    private static object ReadInstanceMemberValue(object obj, string name)
+    {
+        if (obj == null)
+            return null;
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var t = obj.GetType();
+        var prop = t.GetProperty(name, flags);
+        if (prop != null)
+            return prop.GetValue(obj);
+        var field = t.GetField(name, flags);
+        if (field != null)
+            return field.GetValue(obj);
+        return null;
+    }
+
+    private static List<object> ReadStackBottomToTop(object stackObj)
+    {
+        var items = new List<object>();
+        if (stackObj == null)
+            return items;
+
+        var st = stackObj.GetType();
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+
+        int? sizeVal = null;
+        var sizeProp = st.GetProperty("_size", flags) ?? st.GetProperty("Count", flags);
+        if (sizeProp != null && sizeProp.GetValue(stackObj) is int sInt)
+            sizeVal = sInt;
+        else
+        {
+            var sizeField = st.GetField("_size", flags);
+            if (sizeField != null && sizeField.GetValue(stackObj) is int fInt)
+                sizeVal = fInt;
+        }
+
+        if (sizeVal.HasValue && sizeVal.Value <= 0)
+            return items;
+
+        // Il2CppSystem.Collections.Generic.Stack<T> exposes _array (bottom..top) and _size
+        // without implementing System.Collections.IEnumerable or ToArray().
+        object arrObj = null;
+        var arrProp = st.GetProperty("_array", flags);
+        if (arrProp != null)
+            arrObj = arrProp.GetValue(stackObj);
+        else
+        {
+            var arrField = st.GetField("_array", flags);
+            if (arrField != null)
+                arrObj = arrField.GetValue(stackObj);
+        }
+
+        if (arrObj is System.Collections.IEnumerable arrEnum && sizeVal.HasValue)
+        {
+            int limit = sizeVal.Value;
+            int idx = 0;
+            foreach (var elem in arrEnum)
+            {
+                if (idx >= limit)
+                    break;
+                items.Add(elem);
+                idx++;
+            }
+            return items;
+        }
+
+        var toArrayMethod = st.GetMethod("ToArray", flags, null, Type.EmptyTypes, null);
+        if (toArrayMethod != null)
+        {
+            if (toArrayMethod.Invoke(stackObj, null) is System.Collections.IEnumerable arr)
+            {
+                foreach (var elem in arr)
+                    items.Add(elem);
+                items.Reverse();
+                return items;
+            }
+        }
+
+        var getEnumMethod = st.GetMethod("GetEnumerator", flags, null, Type.EmptyTypes, null);
+        if (getEnumMethod != null)
+        {
+            var enumerator = getEnumMethod.Invoke(stackObj, null);
+            if (enumerator != null)
+            {
+                var et = enumerator.GetType();
+                var moveNext = et.GetMethod("MoveNext", flags, null, Type.EmptyTypes, null);
+                var currentProp = et.GetProperty("Current", flags);
+                var dispose = et.GetMethod("Dispose", flags, null, Type.EmptyTypes, null);
+                try
+                {
+                    if (moveNext != null && currentProp != null)
+                    {
+                        while (moveNext.Invoke(enumerator, null) is bool hasNext && hasNext)
+                            items.Add(currentProp.GetValue(enumerator));
+                        items.Reverse();
+                        return items;
+                    }
+                }
+                finally
+                {
+                    try { dispose?.Invoke(enumerator, null); } catch { }
+                }
+            }
+        }
+
+        if (stackObj is System.Collections.IEnumerable ie)
+        {
+            foreach (var elem in ie)
+                items.Add(elem);
+            items.Reverse();
+        }
+
+        return items;
+    }
+
+    private static bool TryReadNavDescription(object descObj, out string navType, out string navKey, out string navScene)
+    {
+        navType = null;
+        navKey = null;
+        navScene = null;
+        if (descObj == null)
+            return false;
+
+        navType = ReadInstanceMemberValue(descObj, "Type")?.ToString() ?? "Undefined";
+        navKey = ReadInstanceMemberValue(descObj, "Key") as string ?? "";
+        string rawScene = ReadInstanceMemberValue(descObj, "SceneInstanceName") as string;
+        navScene = string.IsNullOrEmpty(rawScene) ? null : rawScene;
+        return true;
+    }
+
+    private static object ReadGameNavigatorObject(string activeScreen)
+    {
+        try
+        {
+            if (_cachedGameNavType == null)
+            {
+                var asms = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < asms.Length; i++)
+                {
+                    var t = asms[i].GetType("Assets.UiComponentSystem.Runtime.GameNavigator", false);
+                    if (t != null)
+                    {
+                        _cachedGameNavType = t;
+                        _uiStackMember = FindStaticMember(t, "uiStack");
+                        _windowStackMember = FindStaticMember(t, "windowStack");
+                        _opInProcessMember = FindStaticMember(t, "operationInProcess");
+                        break;
+                    }
+                }
+            }
+
+            if (_cachedGameNavType == null || (_uiStackMember == null && _windowStackMember == null))
+                return null;
+
+            bool inTransition = _opInProcessMember != null
+                && ReadStaticMemberValue(_opInProcessMember) is bool b && b;
+
+            var uiStackOut = new List<object>();
+            string topUiKey = null;
+            var uiStackObj = _uiStackMember != null ? ReadStaticMemberValue(_uiStackMember) : null;
+            var uiTuples = ReadStackBottomToTop(uiStackObj);
+            for (int i = 0; i < uiTuples.Count; i++)
+            {
+                var tupleObj = uiTuples[i];
+                if (tupleObj == null)
+                    continue;
+
+                var sceneDesc = ReadInstanceMemberValue(tupleObj, "Item1");
+                if (TryReadNavDescription(sceneDesc, out string sType, out string sKey, out string sScene))
+                {
+                    uiStackOut.Add(new { type = sType, key = sKey, scene = sScene });
+                    if (!string.IsNullOrEmpty(sKey))
+                        topUiKey = sKey;
+                }
+
+                var sceneStackObj = ReadInstanceMemberValue(tupleObj, "Item2");
+                var compDescs = ReadStackBottomToTop(sceneStackObj);
+                for (int j = 0; j < compDescs.Count; j++)
+                {
+                    if (TryReadNavDescription(compDescs[j], out string cType, out string cKey, out string cScene))
+                    {
+                        uiStackOut.Add(new { type = cType, key = cKey, scene = cScene });
+                        if (!string.IsNullOrEmpty(cKey))
+                            topUiKey = cKey;
+                    }
+                }
+            }
+
+            var windowStackOut = new List<object>();
+            string activeWindow = null;
+            var windowStackObj = _windowStackMember != null ? ReadStaticMemberValue(_windowStackMember) : null;
+            var winDescs = ReadStackBottomToTop(windowStackObj);
+            for (int i = 0; i < winDescs.Count; i++)
+            {
+                if (TryReadNavDescription(winDescs[i], out string wType, out string wKey, out string _))
+                {
+                    windowStackOut.Add(new { type = wType, key = wKey });
+                    if (!string.IsNullOrEmpty(wKey))
+                        activeWindow = wKey;
+                }
+            }
+
+            string activeNode = !string.IsNullOrEmpty(activeWindow)
+                ? activeWindow
+                : (!string.IsNullOrEmpty(topUiKey) ? topUiKey : activeScreen);
+
+            return new
+            {
+                in_transition = inTransition,
+                active_node = activeNode,
+                active_window = activeWindow,
+                ui_stack = uiStackOut,
+                window_stack = windowStackOut
+            };
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogWarning("ReadGameNavigatorObject failed: " + ex.Message);
+            return null;
+        }
     }
 
     private static string ExtractButtonText(GameObject go)
@@ -2320,6 +2597,7 @@ internal static class BattlePatches
         {
             Plugin.LiveBattleController = __instance;
             Plugin.LastBattleOutcome = null;
+            Plugin.LastBattleType = null;
             Plugin.BattleSkipFired = false;
         }
     }
@@ -2331,6 +2609,7 @@ internal static class BattlePatches
         {
             Plugin.LiveHudOverseer = __instance;
             Plugin.LastBattleOutcome = null;
+            Plugin.LastBattleType = null;
             Plugin.BattleSkipArmed = false;
             Plugin.BattleSkipFired = false;
         }
@@ -2346,11 +2625,12 @@ internal static class BattlePatches
     }
 
     [HarmonyPostfix]
-    public static void ResultBackgroundShowPostfix(Assets.Api.Client.BattleOutcome __0)
+    public static void ResultBackgroundShowPostfix(Assets.Api.Client.BattleOutcome __0, Assets.GameUi.BattleArguments.BattleTypes __1)
     {
         try
         {
             Plugin.LastBattleOutcome = __0.ToString();
+            Plugin.LastBattleType = __1.ToString();
             Plugin.LiveBattleController = null;
             Plugin.LiveHudOverseer = null;
             Plugin.BattleSkipArmed = false;
