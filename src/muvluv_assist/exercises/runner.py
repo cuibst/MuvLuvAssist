@@ -19,6 +19,7 @@ from muvluv_assist.maze.runner import (
 )
 from muvluv_assist.maze.states import ScreenObservation, ScreenState, classify_screen
 from muvluv_assist.maze.ui_graph import UiNodeMatch, resolve_ui_graph
+from muvluv_assist.nav import NavStatus, NavigationGraph, ResolvedLocation, ScreenNavigator
 from muvluv_assist.vision.matcher import classify_button_color, has_skip_button
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import (
@@ -74,6 +75,8 @@ def _is_real_int(val: Any) -> bool:
 class ExercisesRunner:
     """Drives the SchoolTacticalExercise (Exercises) FSM loop with hotkeys and stall dumps."""
 
+    ENTRY_NODES: frozenset[str] = frozenset({"SchoolTacticalExercise"})
+
     def __init__(
         self,
         cfg: AppConfig,
@@ -99,6 +102,8 @@ class ExercisesRunner:
         self._monotonic = monotonic_fn
         self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
         self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
+        self._nav_graph = NavigationGraph.load_default()
+        self._navigator = ScreenNavigator(self._nav_graph, input_ctrl, logger)
 
         self.run_num: int = 1
         self.completed_runs: int = 0
@@ -785,6 +790,43 @@ class ExercisesRunner:
         self._fetch_bridge_state_and_ui()
         return self._apply_bridge_overrides(obs)
 
+    def _delegate_to_navigator(
+        self,
+        location: ResolvedLocation,
+        hwnd: int,
+        client_size: tuple[int, int],
+        get_frame: Callable[[], tuple[Image.Image | None, np.ndarray | None]],
+    ) -> str | None:
+        nav_res = self._navigator.step_toward(
+            self.ENTRY_NODES, location, hwnd, client_size
+        )
+        if nav_res.status == NavStatus.BLOCKED_IN_ACTIVE_RUN:
+            self.logger.status(
+                f"[Exercises #{self.run_num} | Nav] Blocked in active run "
+                f"(node={location.node_id!r}, state={location.screen_state.value}) -> stopping cleanly"
+            )
+            self.stopped = True
+            return "STOP"
+        if nav_res.status == NavStatus.STEPPED:
+            self.logger.status(f"[Exercises #{self.run_num} | Nav] {nav_res.action}")
+            return f"Nav -> {nav_res.action}"
+        if nav_res.status == NavStatus.WAIT:
+            return "WAIT"
+        if nav_res.status == NavStatus.STUCK:
+            stall_img, _ = get_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(stall_img, "exercises_nav_stuck")
+                self.logger.status(
+                    f"[Exercises #{self.run_num} | Nav] Stuck ({nav_res.action}, saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Exercises #{self.run_num} | Nav] Stuck ({nav_res.action}) -> stopping"
+                )
+            self.stopped = True
+            return "STOP"
+        return None
+
     def step_once(self) -> str:
         """Execute a single Bridge-first (or lazy capture -> classify) -> act cycle."""
         if self.stopped:
@@ -875,6 +917,21 @@ class ExercisesRunner:
                 return "WAIT"
             obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
             obs = self._apply_bridge_overrides(obs)
+            if obs.state == ScreenState.UNKNOWN and self._tick_ui_payload is not None:
+                pre_loc = self._nav_graph.resolve_location(
+                    self._tick_ui_payload,
+                    self._tick_live_state,
+                    ui_match=self._tick_ui_match,
+                )
+                if pre_loc.node_id is not None and pre_loc.screen_state != ScreenState.UNKNOWN:
+                    obs = ScreenObservation(
+                        state=pre_loc.screen_state,
+                        area=obs.area,
+                        progress=obs.progress,
+                        ore=obs.ore,
+                        header_text=pre_loc.node_id,
+                        node_id=pre_loc.node_id,
+                    )
 
         self.last_state = obs.state
 
@@ -905,6 +962,33 @@ class ExercisesRunner:
 
         self._update_panel(obs.state.value)
 
+        location = self._nav_graph.resolve_location(
+            self._tick_ui_payload,
+            self._tick_live_state,
+            obs,
+            ui_match=self._tick_ui_match,
+        )
+
+        def _handle_outside_or_nav() -> str:
+            attempts_left, _ = self._exercises_attempts_left()
+            if (
+                self.cfg.exercises.stop_on_zero_attempts
+                and isinstance(attempts_left, int)
+                and attempts_left <= 0
+            ):
+                self.logger.status(
+                    f"[Exercises #{self.run_num}] [MemoryDB] 0 attempts left -> stopping cleanly"
+                )
+                self.stopped = True
+                return "STOP"
+            if location.node_id is not None and location.node_id not in ("Home", "QuestTop"):
+                nav_action = self._delegate_to_navigator(
+                    location, info.hwnd, client_size, _ensure_frame
+                )
+                if nav_action is not None:
+                    return nav_action
+            return self._handle_outside_maze(obs, info.hwnd, client_size)
+
         handlers: dict[ScreenState, Callable[[], str]] = {
             ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(
                 obs, info.hwnd, client_size
@@ -912,9 +996,7 @@ class ExercisesRunner:
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(
                 obs, info.hwnd, client_size
             ),
-            ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(
-                obs, info.hwnd, client_size
-            ),
+            ScreenState.OUTSIDE_MAZE: _handle_outside_or_nav,
             ScreenState.EXERCISES: lambda: self._handle_exercises(
                 bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
             ),
@@ -929,16 +1011,26 @@ class ExercisesRunner:
         }
         handler = handlers.get(obs.state)
         if handler is None:
-            if (
-                self.unknown_since is not None
-                and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
-            ):
-                _ensure_frame()
-            if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
-                return "STOP"
-            return "WAIT"
-
-        action_result = handler()
+            nav_action = self._delegate_to_navigator(
+                location, info.hwnd, client_size, _ensure_frame
+            )
+            if nav_action is not None:
+                if nav_action in ("WAIT", "STOP"):
+                    self._last_action_key = None
+                    self._same_action_count = 0
+                    return nav_action
+                action_result = nav_action
+            else:
+                if (
+                    self.unknown_since is not None
+                    and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+                ):
+                    _ensure_frame()
+                if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
+                    return "STOP"
+                return "WAIT"
+        else:
+            action_result = handler()
         if obs.state == ScreenState.COMBAT and action_result == "Combat -> SKIP":
             self._combat_skip_clicks += 1
             if self._combat_skip_clicks >= _MAX_COMBAT_SKIP_CLICKS:

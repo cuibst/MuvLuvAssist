@@ -984,3 +984,115 @@ def test_idle_mining_skipped_cleanly_without_bridge_ui(
         assert "[OCR] Idle Mining skipped (Direct Bridge UI required)" in log_text
     finally:
         logger.close()
+
+
+def test_activities_runner_routes_from_sim_hub_and_blocks_combat(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    assert ExtracurricularRunner.ENTRY_NODES == frozenset({"VolunteerWindow", "IdleActivityWindow"})
+
+    sim_hub_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Simulate",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/Simulate"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant Attribute All",
+                "path": "SimHub/Button Variant Attribute All",
+                "text": "1",
+                "x": 960,
+                "y": 355,
+                "interactable": True,
+            },
+        ],
+    }
+    ui_seq = [sim_hub_ui, _quest_ui(), _volunteer_ui()]
+    win_ctrl = FakeWindowController([_make_blank_frame() for _ in ui_seq])
+    inp = ScriptedBridgeInput(
+        ui_seq,
+        state_sequence=[
+            {
+                "ok": True,
+                "in_battle": False,
+                "extracurricular": {"done_count": 1, "doing_count": 0, "unset_count": 1},
+            }
+        ],
+        win_ctrl=win_ctrl,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        extracurricular=ExtracurricularConfig(idle_mining_collect=False),
+    )
+    logger = AssistLogger(tmp_path / "logs_act_from_sim")
+    try:
+        runner = ExtracurricularRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner.step_once()
+        assert res1.startswith("Nav -> ")
+        res2 = runner.step_once()
+        assert res2 == "Nav -> Extracurricular"
+        res3 = runner.step_once()
+        assert res3 == "Extracurricular -> Collect All"
+        assert inp.canonical_points == [(70, 50), (1580, 784), (960, 870)]
+    finally:
+        logger.close()
+
+    # Combat active-run barrier must stop immediately with 0 clicks
+    combat_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "Combat",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Battle"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            },
+        ],
+    }
+    win_c = FakeWindowController([_make_blank_frame()])
+    inp_c = ScriptedBridgeInput([combat_ui], state_sequence=[{"ok": True, "in_battle": True}])
+    logger_c = AssistLogger(tmp_path / "logs_act_combat")
+    try:
+        runner_c = ExtracurricularRunner(
+            cfg,
+            win_c,
+            inp_c,
+            ocr_engine,
+            logger_c,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_c.step_once() == "STOP"
+        assert runner_c.stopped is True
+        assert inp_c.canonical_points == []
+    finally:
+        logger_c.close()

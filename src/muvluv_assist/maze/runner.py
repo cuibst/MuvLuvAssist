@@ -7,7 +7,10 @@ import ctypes
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from muvluv_assist.nav import ResolvedLocation
 
 import numpy as np
 
@@ -49,7 +52,6 @@ from muvluv_assist.vision.roi import (
     PROMO_OK_CENTER,
     QUEST_MAZE_DIVE_PT,
     ROUTE_SELECT_BTN_PT,
-    SIM_BACK_PT,
     SUPPORT_LEAVE_PT,
     TUNEUP_DONE_PT,
     TUNEUP_EXIT_CONFIRM_BODY_BOX,
@@ -64,8 +66,6 @@ _NEXT_CTA_PT: tuple[int, int] = (1720, 935)
 _TITLE_TOUCH_PT: tuple[int, int] = (960, 870)
 _SIGNIN_CLOSE_PT: tuple[int, int] = (960, 760)
 _MAZE_MODE_NORMAL_PT: tuple[int, int] = (720, 500)
-_VOLUNTEER_CLOSE_PT: tuple[int, int] = (626, 915)
-_IDLE_CLOSE_PT: tuple[int, int] = (960, 915)
 
 _NON_MAZE_BACKOUT_STATES = frozenset(
     {
@@ -135,6 +135,8 @@ def make_win32_hotkey_checker(user32: Any | None = None) -> Callable[[int], bool
 class MazeRunner:
     """Drives the end-to-end Maze Dive FSM loop with pause/stop hotkeys and stall dumps."""
 
+    ENTRY_NODES: frozenset[str] = frozenset({"MazeTop"})
+
     def __init__(
         self,
         cfg: AppConfig,
@@ -160,6 +162,10 @@ class MazeRunner:
         )
         self._sleep = sleep_fn
         self._monotonic = monotonic_fn
+        from muvluv_assist.nav import NavigationGraph, ScreenNavigator
+
+        self._nav_graph = NavigationGraph.load_default()
+        self._navigator = ScreenNavigator(self._nav_graph, input_ctrl, logger)
         if tuneup_spender is not None:
             self.tuneup_spender = tuneup_spender
         else:
@@ -1304,30 +1310,50 @@ class MazeRunner:
         )
         return f"Tune-up complete (ore={remaining_ore})"
 
-    def _back_out_non_maze_screen(
+    def _delegate_to_navigator(
         self,
-        state: ScreenState,
+        obs_state: ScreenState,
+        location: ResolvedLocation,
         hwnd: int,
         client_size: tuple[int, int],
-    ) -> str:
-        btns = self._tick_ui_match.buttons if self._tick_ui_match is not None else {}
-        if state == ScreenState.EXTRACURRICULAR:
-            candidate_keys = ("volunteer_close", "popup_close", "back", "home_tab")
-            fallback = _VOLUNTEER_CLOSE_PT
-        elif state == ScreenState.IDLE_ACTIVITY:
-            candidate_keys = ("idle_close", "popup_close", "back", "home_tab")
-            fallback = _IDLE_CLOSE_PT
-        else:
-            candidate_keys = ("back", "result_home", "home_tab")
-            fallback = SIM_BACK_PT
-        matched_key = next((k for k in candidate_keys if k in btns), "back")
-        clicked, btn_src = self._click_ui_key(hwnd, matched_key, fallback, client_size)
-        if not clicked:
-            return "WAIT"
-        self.logger.status(
-            f"[Run #{self.run_num} | Nav] [{btn_src}] Unexpected {state.value} in MazeRunner -> backing out"
+        get_frame: Callable[[], tuple[Any | None, np.ndarray | None]],
+    ) -> str | None:
+        from muvluv_assist.nav import NavStatus
+
+        nav_res = self._navigator.step_toward(
+            self.ENTRY_NODES, location, hwnd, client_size
         )
-        return f"Back out -> {state.value}"
+        if nav_res.status == NavStatus.BLOCKED_IN_ACTIVE_RUN:
+            self.logger.status(
+                f"[Run #{self.run_num} | Nav] Blocked in active run "
+                f"(node={location.node_id!r}, state={location.screen_state.value}) -> stopping cleanly"
+            )
+            self.stopped = True
+            return "STOP"
+        if nav_res.status == NavStatus.STEPPED:
+            if obs_state in _NON_MAZE_BACKOUT_STATES:
+                self.logger.status(
+                    f"[Run #{self.run_num} | Nav] Unexpected {obs_state.value} in MazeRunner -> {nav_res.action}"
+                )
+                return f"Back out -> {obs_state.value}"
+            self.logger.status(f"[Run #{self.run_num} | Nav] {nav_res.action}")
+            return f"Nav -> {nav_res.action}"
+        if nav_res.status == NavStatus.WAIT:
+            return "WAIT"
+        if nav_res.status == NavStatus.STUCK:
+            stall_img, _ = get_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(stall_img, "maze_nav_stuck")
+                self.logger.status(
+                    f"[Run #{self.run_num} | Nav] Stuck ({nav_res.action}, saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(
+                    f"[Run #{self.run_num} | Nav] Stuck ({nav_res.action}) -> stopping"
+                )
+            self.stopped = True
+            return "STOP"
+        return None
 
     def step_once(self) -> str:
         """Poll hotkeys, capture and classify one frame, and perform at most one FSM action."""
@@ -1561,6 +1587,21 @@ class MazeRunner:
                     return "STOP"
                 return "WAIT"
             obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
+            if obs.state == ScreenState.UNKNOWN and self._tick_ui_payload is not None and not needs_lobby_area_ocr:
+                pre_loc = self._nav_graph.resolve_location(
+                    self._tick_ui_payload,
+                    self._tick_live_state,
+                    ui_match=self._tick_ui_match,
+                )
+                if pre_loc.node_id is not None and pre_loc.screen_state != ScreenState.UNKNOWN:
+                    obs = ScreenObservation(
+                        state=pre_loc.screen_state,
+                        area=live_area,
+                        progress=live_progress,
+                        ore=live_ore,
+                        header_text=pre_loc.node_id,
+                        node_id=pre_loc.node_id,
+                    )
             ocr_area = obs.area
             if live_ore is not None:
                 self._ore_source = "MemoryDB"
@@ -1690,10 +1731,32 @@ class MazeRunner:
         self._update_context_from_obs(obs)
         self._update_panel(obs.state.value)
 
+        location = self._nav_graph.resolve_location(
+            self._tick_ui_payload,
+            self._tick_live_state,
+            obs,
+            ui_match=self._tick_ui_match,
+        )
+
+        def _handle_outside_or_nav() -> str:
+            if self._finalize_pending_run(ScreenState.OUTSIDE_MAZE.value):
+                return "STOP"
+            if location.node_id is not None and location.node_id not in (
+                "Home",
+                "QuestTop",
+                "MazeTopWindow",
+            ):
+                nav_action = self._delegate_to_navigator(
+                    obs.state, location, info.hwnd, client_size, _ensure_frame
+                )
+                if nav_action is not None:
+                    return nav_action
+            return self._handle_outside_maze(obs, info.hwnd, client_size)
+
         handlers: dict[ScreenState, Callable[[], str]] = {
             ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(obs, info.hwnd, client_size),
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(obs, info.hwnd, client_size),
-            ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(obs, info.hwnd, client_size),
+            ScreenState.OUTSIDE_MAZE: _handle_outside_or_nav,
             ScreenState.LOBBY: lambda: self._handle_lobby(
                 obs, info.hwnd, client_size, now, rgb_img, get_rgb=_ensure_rgb
             ),
@@ -1736,10 +1799,15 @@ class MazeRunner:
         }
         handler = handlers.get(obs.state)
         if handler is None:
-            if obs.state in _NON_MAZE_BACKOUT_STATES:
-                action_result = self._back_out_non_maze_screen(
-                    obs.state, info.hwnd, client_size
-                )
+            nav_action = self._delegate_to_navigator(
+                obs.state, location, info.hwnd, client_size, _ensure_frame
+            )
+            if nav_action is not None:
+                if nav_action in ("WAIT", "STOP"):
+                    self._last_action_key = None
+                    self._same_action_count = 0
+                    return nav_action
+                action_result = nav_action
             else:
                 if (
                     self.unknown_since is not None

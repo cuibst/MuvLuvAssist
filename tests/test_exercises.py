@@ -1145,3 +1145,117 @@ def test_exercises_combat_skip_loop_trips_guard_and_stops(
         assert inp2.skip_calls == 0
     finally:
         logger2.close()
+
+
+def test_exercises_runner_routes_from_sim_stage(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    assert ExercisesRunner.ENTRY_NODES == frozenset({"SchoolTacticalExercise"})
+
+    sim_stage_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/SimulateStageSelection",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/SimulateStageSelection"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1147,
+                "y": 946,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 682,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    blank = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    uis = [sim_stage_ui, _quest_ui(), _exercises_ui()]
+    win_ctrl = FakeWindowController([blank, blank, blank])
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": False, "exercises": {"attempts_left": 1}},
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    logger = AssistLogger(tmp_path / "logs_ex_from_sim")
+    try:
+        runner = ExercisesRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner.step_once()
+        assert res1.startswith("Nav -> ")
+        res2 = runner.step_once()
+        assert res2 == "Nav -> TacticExercises"
+        res3 = runner.step_once()
+        assert res3 == "Exercises -> Ready"
+        assert inp.canonical_points == [(1147, 946), (1480, 605), (1700, 835)]
+    finally:
+        logger.close()
+
+    # Mid-maze relic selection must stop cleanly with 0 clicks
+    relic_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/MazeRelicSelection",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Maze"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 682,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    win_b = FakeWindowController([blank])
+    inp_b = ScriptedBridgeInput(
+        state_fn=lambda: {"ok": True, "in_battle": False, "maze": {"phase": "RelicSelection"}},
+        ui_fn=lambda: relic_ui,
+    )
+    logger_b = AssistLogger(tmp_path / "logs_ex_mid_maze")
+    try:
+        runner_b = ExercisesRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_b,
+            inp_b,
+            ocr_engine,
+            logger_b,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_b.step_once() == "STOP"
+        assert runner_b.stopped is True
+        assert inp_b.canonical_points == []
+    finally:
+        logger_b.close()
