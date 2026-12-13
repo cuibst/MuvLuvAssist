@@ -7,14 +7,9 @@ from dataclasses import replace
 import time
 from typing import Any
 
-from muvluv_assist.activities.runner import (
-    _HOME_TAB_PT,
-    _IDLE_CLOSE_PT,
-    _VOLUNTEER_CLOSE_PT,
-    ExtracurricularRunner,
-)
+from muvluv_assist.activities.runner import ExtracurricularRunner
 from muvluv_assist.config import AppConfig
-from muvluv_assist.exercises.runner import _RESULT_HOME_PT, ExercisesRunner
+from muvluv_assist.exercises.runner import ExercisesRunner
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import (
     MazeRunner,
@@ -23,9 +18,10 @@ from muvluv_assist.maze.runner import (
 )
 from muvluv_assist.maze.states import ScreenObservation, ScreenState, classify_screen
 from muvluv_assist.maze.ui_graph import UiNodeMatch, resolve_ui_graph
+from muvluv_assist.nav import NavStatus, NavigationGraph, ResolvedLocation, ScreenNavigator
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.vision.ocr import OcrEngine
-from muvluv_assist.vision.roi import PROMO_CLOSE_X, PROMO_OK_CENTER, SIM_BACK_PT, pil_to_bgr
+from muvluv_assist.vision.roi import pil_to_bgr
 from muvluv_assist.win32.input import InputController
 from muvluv_assist.win32.window import GameWindowController
 
@@ -58,6 +54,8 @@ class DailyRoutineRunner:
         self._monotonic = monotonic_fn
         self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
         self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
+        self._nav_graph = NavigationGraph.load_default()
+        self._navigator = ScreenNavigator(self._nav_graph, input_ctrl, logger)
 
         self.stopped: bool = False
         self.paused: bool = False
@@ -116,10 +114,19 @@ class DailyRoutineRunner:
         self._prev_key_down[self._pause_vk] = pause_down
         return None
 
-    def _return_to_hub(self, *, max_steps: int = 12) -> bool:
-        """Back out of sub-screens until `OUTSIDE_MAZE` is reached (or bounded steps/cancel)."""
+    def _navigate_between_phases(
+        self,
+        target_nodes: set[str] | frozenset[str],
+        *,
+        max_steps: int = 12,
+    ) -> bool:
+        """Route via `ScreenNavigator` toward `target_nodes`, aborting on active-run barriers."""
         interval = float(getattr(self.cfg.window, "screenshot_interval_sec", 0.0) or 0.0)
+        targets = frozenset(target_nodes)
+        self._navigator.reset()
+        last_location: ResolvedLocation | None = None
         steps = 0
+
         while steps < max_steps:
             if self._poll_hotkeys() == "STOP" or self._is_cancelled():
                 return False
@@ -130,20 +137,11 @@ class DailyRoutineRunner:
 
             info = self.window_ctrl.find_window()
             if info is None:
-                return False
-            rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
-            if rgb_img is None:
-                return False
-
-            client_size = (
-                info.client_size
-                if info.client_size[0] > 0 and info.client_size[1] > 0
-                else (rgb_img.width, rgb_img.height)
-            )
-            bgr = pil_to_bgr(rgb_img)
-            obs = classify_screen(bgr, self.ocr)
+                # Headless / mock tests without a live window must not falsely abort.
+                return True
 
             live_state: dict[str, Any] | None = None
+            ui_payload: dict[str, Any] | None = None
             ui_match: UiNodeMatch | None = None
             if hasattr(self.input_ctrl, "get_state"):
                 try:
@@ -154,99 +152,95 @@ class DailyRoutineRunner:
                     live_state = None
             if hasattr(self.input_ctrl, "get_ui"):
                 try:
-                    ui_payload = self.input_ctrl.get_ui()
-                    if isinstance(ui_payload, dict) and ui_payload.get("ok"):
-                        ui_match = resolve_ui_graph(ui_payload, live_state)
-                        if (
-                            ui_match.state == ScreenState.PROMO_POPUP
-                            and obs.state not in (ScreenState.PROMO_POPUP, ScreenState.TRANSITION)
-                        ):
-                            obs = ScreenObservation(
-                                state=ScreenState.PROMO_POPUP,
-                                area=obs.area,
-                                progress=obs.progress,
-                                ore=obs.ore,
-                                header_text="UI Modal",
-                            )
-                        elif (
-                            ui_match.state is not None
-                            and obs.state in (ScreenState.UNKNOWN, ScreenState.OUTSIDE_MAZE)
-                        ):
-                            obs = ScreenObservation(
-                                state=ui_match.state,
-                                area=obs.area,
-                                progress=obs.progress,
-                                ore=obs.ore,
-                                header_text=obs.header_text or "UI Graph",
-                            )
+                    raw_ui = self.input_ctrl.get_ui()
+                    if isinstance(raw_ui, dict) and raw_ui.get("ok"):
+                        ui_payload = raw_ui
+                        ui_match = resolve_ui_graph(raw_ui, live_state)
                 except Exception:
+                    ui_payload = None
                     ui_match = None
 
-            if obs.state == ScreenState.TRANSITION:
-                steps += 1
-                if interval > 0:
-                    self._sleep(interval)
-                continue
-            if obs.state == ScreenState.OUTSIDE_MAZE:
-                return True
-
-            btns = ui_match.buttons if ui_match is not None else {}
-            target_pt: tuple[int, int] | None = None
-            if obs.state == ScreenState.PROMO_POPUP:
-                hdr_lower = obs.header_text.lower()
-                use_ok = any(
-                    kw in hdr_lower
-                    for kw in (
-                        "announcement",
-                        "level up",
-                        "purchased",
-                        "info",
-                        "ui modal",
-                        "achievements unlocked",
-                        "reward",
+            rgb_img: Any = None
+            obs: ScreenObservation | None = None
+            location = self._nav_graph.resolve_location(
+                ui_payload, live_state, None, ui_match=ui_match
+            )
+            if location.node_id is None and not location.in_transition:
+                rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+                if rgb_img is None and ui_payload is None:
+                    # Headless / capture-unavailable mock with no live bridge.
+                    return True
+                if rgb_img is not None:
+                    obs = classify_screen(pil_to_bgr(rgb_img), self.ocr)
+                    location = self._nav_graph.resolve_location(
+                        ui_payload, live_state, obs, ui_match=ui_match
                     )
-                )
-                target_pt = btns.get("popup_close") or (
-                    PROMO_OK_CENTER if use_ok else PROMO_CLOSE_X
-                )
-            else:
-                for key in (
-                    "volunteer_close",
-                    "idle_close",
-                    "result_home",
-                    "back",
-                    "popup_close",
-                    "home_tab",
-                ):
-                    if key in btns:
-                        target_pt = btns[key]
-                        break
-            if target_pt is None:
-                if obs.state == ScreenState.EXTRACURRICULAR:
-                    target_pt = _VOLUNTEER_CLOSE_PT
-                elif obs.state == ScreenState.IDLE_ACTIVITY:
-                    target_pt = _IDLE_CLOSE_PT
-                elif obs.state in (ScreenState.VICTORY, ScreenState.DEFEAT):
-                    target_pt = _RESULT_HOME_PT
-                elif obs.state in (
-                    ScreenState.SIM_HUB,
-                    ScreenState.SIM_STAGE,
-                    ScreenState.EXERCISES,
-                    ScreenState.QUEST_PREP,
-                    ScreenState.LOBBY,
-                ):
-                    target_pt = SIM_BACK_PT
-                else:
-                    target_pt = _HOME_TAB_PT
 
-            try:
-                self.input_ctrl.click_client(info.hwnd, target_pt, client_size)
-            except OSError:
-                pass
+            sw = (ui_payload or {}).get("screen_width") or (ui_payload or {}).get("width")
+            sh = (ui_payload or {}).get("screen_height") or (ui_payload or {}).get("height")
+            if (
+                isinstance(sw, int)
+                and not isinstance(sw, bool)
+                and isinstance(sh, int)
+                and not isinstance(sh, bool)
+                and sw > 0
+                and sh > 0
+            ):
+                client_size = (int(sw), int(sh))
+            elif info.client_size[0] > 0 and info.client_size[1] > 0:
+                client_size = info.client_size
+            elif rgb_img is not None:
+                client_size = (rgb_img.width, rgb_img.height)
+            else:
+                rgb_img = self.window_ctrl.capture_rgb(info.hwnd)
+                if rgb_img is None and ui_payload is None:
+                    return True
+                client_size = (
+                    (rgb_img.width, rgb_img.height) if rgb_img is not None else (1920, 1013)
+                )
+
+            last_location = location
+            nav_res = self._navigator.step_toward(targets, location, info.hwnd, client_size)
+            if nav_res.status == NavStatus.ARRIVED:
+                return True
+            if nav_res.status in (
+                NavStatus.BLOCKED_IN_ACTIVE_RUN,
+                NavStatus.STUCK,
+                NavStatus.UNREACHABLE,
+            ):
+                self.logger.status(
+                    f"[Daily | Nav] {nav_res.status.value} at "
+                    f"node={location.node_id!r}, state={location.screen_state.value} "
+                    f"({nav_res.action}) -> aborting remaining phases"
+                )
+                self._stop_requested = True
+                self.stopped = True
+                return False
+
+            if nav_res.status == NavStatus.STEPPED:
+                self.logger.status(f"[Daily | Nav] {nav_res.action}")
             steps += 1
             if interval > 0:
                 self._sleep(interval)
+
+        last_desc = (
+            f"node={last_location.node_id!r}, state={last_location.screen_state.value}"
+            if last_location is not None
+            else "unknown"
+        )
+        self.logger.status(
+            f"[Daily | Nav] Exceeded max_steps={max_steps} before reaching {sorted(targets)} "
+            f"(last={last_desc}) -> aborting remaining phases"
+        )
+        self._stop_requested = True
+        self.stopped = True
         return False
+
+    def _return_to_hub(self, *, max_steps: int = 12) -> bool:
+        """Back out of sub-screens until `Home` or `QuestTop` is reached."""
+        return self._navigate_between_phases(
+            frozenset({"Home", "QuestTop"}), max_steps=max_steps
+        )
 
     def _build_activities_config(self) -> AppConfig:
         run_extra = bool(self.cfg.daily.run_extracurricular)

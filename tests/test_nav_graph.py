@@ -1,0 +1,557 @@
+"""Tests for NavigationGraph, EgoGraph, and ScreenNavigator (Task 5)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.maze.states import ScreenObservation, ScreenState
+from muvluv_assist.maze.ui_graph import UiNodeMatch, resolve_ui_graph
+from muvluv_assist.nav import (
+    ACTIVE_RUN_BARRIER_NODES,
+    EgoGraph,
+    NavEdge,
+    NavigationGraph,
+    NavNode,
+    NavStatus,
+    NavStepResult,
+    ResolvedLocation,
+    ScreenNavigator,
+)
+from muvluv_assist.vision.roi import CANONICAL_SIZE
+
+
+class SpyBridgeInput:
+    """Fake input controller supporting both `click_button` and `click_client`."""
+
+    def __init__(self) -> None:
+        self.button_clicks: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]] = []
+        self.client_clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+
+    def click_button(
+        self,
+        path: str,
+        fallback_canonical_xy: tuple[int, int] | None = None,
+        client_size: tuple[int, int] | None = None,
+        text: str = "",
+    ) -> bool:
+        self.button_clicks.append((path, fallback_canonical_xy, client_size))
+        return True
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        self.client_clicks.append((hwnd, canonical_xy, client_size))
+        return True
+
+
+class SpyClientOnlyInput:
+    """Fake input controller supporting only `click_client`."""
+
+    def __init__(self) -> None:
+        self.client_clicks: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
+
+    def click_client(
+        self,
+        hwnd: int,
+        canonical_xy: tuple[int, int],
+        client_size: tuple[int, int],
+    ) -> bool:
+        self.client_clicks.append((hwnd, canonical_xy, client_size))
+        return True
+
+
+def _make_logger(tmp_path: Path) -> AssistLogger:
+    return AssistLogger(log_dir=tmp_path)
+
+
+def test_load_default_graph_and_shortest_path_between_daily_hubs() -> None:
+    graph = NavigationGraph.load_default()
+    assert len(graph.nodes) == 48
+    assert len(graph.edges) == 135
+    assert isinstance(graph.nodes["Home"], NavNode)
+    assert isinstance(graph.edges[0], NavEdge)
+
+    expected_routes = [
+        ("Home", "VolunteerWindow"),
+        ("VolunteerWindow", "IdleActivityWindow"),
+        ("IdleActivityWindow", "Simulate"),
+        ("SimulateStageSelection", "SchoolTacticalExercise"),
+        ("ResultDefeat", "SchoolTacticalExercise"),
+        ("SystemSettingWindow", "MazeTop"),
+        ("Episode", "QuestTop"),
+        ("ShopTopWindow", "Simulate"),
+    ]
+    for src, dst in expected_routes:
+        path = graph.shortest_path(src, dst)
+        assert path is not None and len(path) >= 1, f"Expected path for {src} -> {dst}"
+        assert path[0].src == src
+        assert path[-1].dst == dst
+        for left, right in zip(path, path[1:]):
+            assert left.dst == right.src
+
+    assert graph.shortest_path("Home", "Home") == []
+    assert graph.shortest_path("Home", {"QuestTop", "Home"}) == []
+
+    # Active-run barrier nodes cannot be routed out unless target includes current node.
+    assert graph.shortest_path("Combat", "Home") is None
+    assert graph.shortest_path("Combat", "Combat") == []
+
+    # allowed_kinds filters out close_modal when requested.
+    assert (
+        graph.shortest_path(
+            "RewardModalWindow",
+            "Home",
+            allowed_kinds={"forward", "tab", "back", "result_exit"},
+        )
+        is None
+    )
+
+
+def test_ego_graph_around_focal_nodes_and_mermaid_export() -> None:
+    graph = NavigationGraph.load_default()
+    ego = graph.ego_graph("QuestTop", radius=1)
+    assert isinstance(ego, EgoGraph)
+    assert ego.focal_node == "QuestTop"
+    assert ego.radius == 1
+    assert "QuestTop" in ego.nodes
+    assert ego.distances_from_focal["QuestTop"] == 0
+    assert ego.distances_to_focal["QuestTop"] == 0
+
+    for expected_out in ("Home", "VolunteerWindow", "Simulate", "SchoolTacticalExercise", "MazeTopWindow"):
+        assert expected_out in ego.distances_from_focal
+        assert ego.distances_from_focal[expected_out] == 1
+        assert expected_out in ego.nodes
+
+    for expected_in in ("Home", "ResultVictory", "Episode"):
+        assert expected_in in ego.distances_to_focal
+        assert ego.distances_to_focal[expected_in] == 1
+        assert expected_in in ego.nodes
+
+    assert ego.incoming
+    assert all(edge.dst == "QuestTop" for edge in ego.incoming)
+    assert ego.outgoing
+    assert all(edge.src == "QuestTop" for edge in ego.outgoing)
+    assert ego.edges
+    assert all(edge.src in ego.nodes and edge.dst in ego.nodes for edge in ego.edges)
+
+    mermaid = ego.to_mermaid()
+    assert mermaid.startswith("flowchart LR")
+    assert "QuestTop" in mermaid
+    assert "quest_tab" in mermaid
+
+    with pytest.raises(KeyError):
+        graph.ego_graph("NonExistentNode")
+
+
+def test_resolve_location_falls_back_when_nav_is_null() -> None:
+    graph = NavigationGraph.load_default()
+
+    # 1. nav=None with QuestTop buttons resolves via resolve_ui_graph.
+    quest_ui = {
+        "ok": True,
+        "nav": None,
+        "buttons": [
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "",
+                "x": 1477,
+                "y": 602,
+                "canvas_order": 0,
+            }
+        ],
+    }
+    quest_loc = graph.resolve_location(quest_ui)
+    assert isinstance(quest_loc, ResolvedLocation)
+    assert quest_loc.node_id == "QuestTop"
+    assert quest_loc.screen_state == ScreenState.OUTSIDE_MAZE
+    assert quest_loc.in_transition is False
+
+    # 2. nav=None where resolve_ui_graph returns node_id=None:
+    #    ShopTopWindow at canvas_order=20 wins over Home at canvas_order=0.
+    shop_over_home_ui = {
+        "ok": True,
+        "nav": None,
+        "buttons": [
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1147,
+                "y": 946,
+                "canvas_order": 0,
+            },
+            {
+                "name": "ExchangeButton",
+                "path": "Layout/Container/Button/ExchangeButton",
+                "text": "Exchange",
+                "x": 500,
+                "y": 400,
+                "canvas_order": 20,
+            },
+            {
+                "name": "CloseButton",
+                "path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                "text": "",
+                "x": 1800,
+                "y": 60,
+                "canvas_order": 20,
+            },
+        ],
+    }
+    shop_loc = graph.resolve_location(shop_over_home_ui)
+    assert shop_loc.node_id == "ShopTopWindow"
+    assert shop_loc.screen_state == ScreenState.OUTSIDE_MAZE
+
+    # 3. Prefix signature path (MenuWindow) with nav=None.
+    menu_ui = {
+        "ok": True,
+        "nav": None,
+        "buttons": [
+            {
+                "name": "Settings",
+                "path": "SafeArea/GameUi/MenuWindow/Container/Settings",
+                "text": "Settings",
+                "x": 1000,
+                "y": 500,
+                "canvas_order": 10,
+            }
+        ],
+    }
+    menu_loc = graph.resolve_location(menu_ui)
+    assert menu_loc.node_id == "MenuWindow"
+    assert menu_loc.screen_state == ScreenState.OUTSIDE_MAZE
+
+    # 3b. Episode captured buttons with nav=None (must not be confused with Friend via HeaderUi canvas_order=11).
+    episode_loc = graph.resolve_location(
+        {
+            "ok": True,
+            "nav": None,
+            "buttons": list(graph.nodes["Episode"].buttons),
+        }
+    )
+    assert episode_loc.node_id == "Episode"
+    assert episode_loc.screen_state == ScreenState.OUTSIDE_MAZE
+
+    # 3c. News captured buttons with nav=None (must not be confused with ItemDetailWindow).
+    news_loc = graph.resolve_location(
+        {
+            "ok": True,
+            "nav": None,
+            "buttons": list(graph.nodes["News"].buttons),
+        }
+    )
+    assert news_loc.node_id == "News"
+    assert news_loc.screen_state == ScreenState.PROMO_POPUP
+
+    # 4. No UI payload -> falls back to ocr_obs.node_id / ocr_obs.state.
+    ocr_loc = graph.resolve_location(
+        None,
+        ocr_obs=ScreenObservation(
+            state=ScreenState.EXERCISES,
+            node_id="SchoolTacticalExercise",
+        ),
+    )
+    assert ocr_loc.node_id == "SchoolTacticalExercise"
+    assert ocr_loc.screen_state == ScreenState.EXERCISES
+
+    # 4b. ui_match with UNKNOWN state still falls back to valid ocr_obs.state.
+    unknown_ui_loc = graph.resolve_location(
+        None,
+        ocr_obs=ScreenObservation(state=ScreenState.COMBAT),
+        ui_match=UiNodeMatch(state=ScreenState.UNKNOWN, node_id=None),
+    )
+    assert unknown_ui_loc.screen_state == ScreenState.COMBAT
+
+    # 5. Transition via nav.in_transition=True.
+    trans_loc = graph.resolve_location(
+        {
+            "ok": True,
+            "nav": {"in_transition": True, "active_node": "GameUi/Home", "ui_stack": [], "window_stack": []},
+            "buttons": [],
+        }
+    )
+    assert trans_loc.in_transition is True
+    assert trans_loc.screen_state == ScreenState.TRANSITION
+    assert trans_loc.node_id is None
+
+
+def test_screen_navigator_blocks_active_run_barriers_without_clicking(tmp_path: Path) -> None:
+    graph = NavigationGraph.load_default()
+    logger = _make_logger(tmp_path)
+    try:
+        spy = SpyBridgeInput()
+        nav = ScreenNavigator(graph, spy, logger)
+
+        for barrier_node, state in (
+            ("Combat", ScreenState.COMBAT),
+            ("MazeRouteSelection", ScreenState.SELECT_ROUTE),
+            ("MazeRelicSelection", ScreenState.SELECT_RELIC),
+        ):
+            assert barrier_node in ACTIVE_RUN_BARRIER_NODES
+            loc = ResolvedLocation(
+                node_id=barrier_node,
+                screen_state=state,
+                ui_match=UiNodeMatch(
+                    state=state,
+                    node_id=barrier_node,
+                    buttons={"home_tab": (682, 946), "back": (70, 50), "popup_close": (960, 900)},
+                ),
+            )
+            res = nav.step_toward("Home", loc, hwnd=101, client_size=CANONICAL_SIZE)
+            assert isinstance(res, NavStepResult)
+            assert res.status == NavStatus.BLOCKED_IN_ACTIVE_RUN
+            assert res.node_id == barrier_node
+
+        assert spy.button_clicks == []
+        assert spy.client_clicks == []
+
+        # Targeting the barrier node itself arrives without clicking.
+        combat_loc = ResolvedLocation(node_id="Combat", screen_state=ScreenState.COMBAT)
+        arrived = nav.step_toward("Combat", combat_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert arrived.status == NavStatus.ARRIVED
+
+        # Unresolved node_id=None with active-run ScreenState is ALWAYS blocked,
+        # even when targets includes a barrier node.
+        unresolved_combat = ResolvedLocation(
+            node_id=None,
+            screen_state=ScreenState.COMBAT,
+            ui_match=UiNodeMatch(
+                state=ScreenState.COMBAT,
+                node_id=None,
+                buttons={"home_tab": (682, 946), "back": (70, 50)},
+            ),
+        )
+        blocked_even_with_barrier_target = nav.step_toward(
+            {"Combat", "Home"},
+            unresolved_combat,
+            hwnd=101,
+            client_size=CANONICAL_SIZE,
+        )
+        assert blocked_even_with_barrier_target.status == NavStatus.BLOCKED_IN_ACTIVE_RUN
+        assert spy.button_clicks == []
+        assert spy.client_clicks == []
+    finally:
+        logger.close()
+
+
+def test_screen_navigator_unwinds_unexpected_modal_and_follows_shortest_path(tmp_path: Path) -> None:
+    graph = NavigationGraph.load_default()
+    logger = _make_logger(tmp_path)
+    try:
+        spy = SpyBridgeInput()
+        nav = ScreenNavigator(graph, spy, logger)
+        target = "SchoolTacticalExercise"
+
+        # Step 0: In-transition returns WAIT without clicking.
+        wait_res = nav.step_toward(
+            target,
+            ResolvedLocation(node_id=None, screen_state=ScreenState.TRANSITION, in_transition=True),
+            hwnd=101,
+            client_size=CANONICAL_SIZE,
+        )
+        assert wait_res.status == NavStatus.WAIT
+        assert spy.button_clicks == []
+
+        # Step 0b: Unexpected modal on window_stack over ResultDefeat still unwinds via popup_close.
+        stacked_modal_loc = ResolvedLocation(
+            node_id="ResultDefeat",
+            screen_state=ScreenState.DEFEAT,
+            window_stack=("RewardModalWindow",),
+            ui_match=UiNodeMatch(
+                state=ScreenState.DEFEAT,
+                node_id="ResultDefeat",
+                window_stack=("RewardModalWindow",),
+                buttons={"popup_close": (960, 900), "result_home": (238, 943)},
+                button_paths={
+                    "popup_close": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant",
+                    "result_home": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                },
+            ),
+        )
+        res0b = nav.step_toward(target, stacked_modal_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res0b.status == NavStatus.STEPPED
+        assert "Ok Button Variant" in spy.button_clicks[-1][0]
+
+        # Step 1: RewardModalWindow sits on window_stack -> unwinds via popup_close.
+        modal_ui = {
+            "ok": True,
+            "nav": {
+                "in_transition": False,
+                "active_node": "GameUi/RewardModalWindow",
+                "active_window": "GameUi/RewardModalWindow",
+                "ui_stack": [{"type": "Scene", "key": "Home"}],
+                "window_stack": [{"type": "Window", "key": "GameUi/RewardModalWindow"}],
+            },
+            "buttons": [
+                {
+                    "name": "Ok Button Variant",
+                    "path": "SafeArea/GameUi/RewardModalWindow/ModalFrame Reward Variant/Frame/UnderCenter/Buttons/Ok Button Variant",
+                    "text": "OK",
+                    "x": 960,
+                    "y": 900,
+                    "canvas_order": 20,
+                }
+            ],
+        }
+        loc1 = graph.resolve_location(modal_ui)
+        res1 = nav.step_toward(target, loc1, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res1.status == NavStatus.STEPPED
+        assert "Ok Button Variant" in spy.button_clicks[-1][0]
+
+        # Step 2: ResultDefeat -> Home via result_home.
+        defeat_ui = {
+            "ok": True,
+            "has_result_nav": True,
+            "buttons": [
+                {
+                    "name": "Home Button",
+                    "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                    "text": "Home",
+                    "x": 238,
+                    "y": 943,
+                    "canvas_order": 20,
+                },
+                {
+                    "name": "Replay Button",
+                    "path": "Safe Area/Center Anchor/Result Navigation/Replay Button",
+                    "text": "Retry",
+                    "x": 1720,
+                    "y": 935,
+                    "canvas_order": 20,
+                },
+            ],
+        }
+        loc2 = graph.resolve_location(defeat_ui, {"ok": True, "in_battle": False, "last_battle_outcome": "Defeat"})
+        assert loc2.node_id == "ResultDefeat"
+        res2 = nav.step_toward(target, loc2, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res2.status == NavStatus.STEPPED
+        assert res2.edge is not None and res2.edge.dst == "Home"
+        assert spy.button_clicks[-1][0] == "Safe Area/Center Anchor/Result Navigation/Home Button"
+
+        # Step 3: Home -> QuestTop via quest_tab.
+        home_ui = {
+            "ok": True,
+            "nav": {
+                "in_transition": False,
+                "active_node": "Home",
+                "active_window": None,
+                "ui_stack": [{"type": "Scene", "key": "Home"}],
+                "window_stack": [],
+            },
+            "buttons": [
+                {
+                    "name": "QuestButton",
+                    "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                    "text": "Quest",
+                    "x": 1147,
+                    "y": 946,
+                    "canvas_order": 0,
+                }
+            ],
+        }
+        loc3 = graph.resolve_location(home_ui)
+        res3 = nav.step_toward(target, loc3, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res3.status == NavStatus.STEPPED
+        assert res3.edge is not None and res3.edge.dst == "QuestTop"
+        assert spy.button_clicks[-1][0] == "FooterUi/FooterFrame/QuestButtonContainer/QuestButton"
+
+        # Step 4: QuestTop -> SchoolTacticalExercise via quest_exercises.
+        quest_ui = {
+            "ok": True,
+            "nav": {
+                "in_transition": False,
+                "active_node": "GameUi/QuestTop",
+                "active_window": None,
+                "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+                "window_stack": [],
+            },
+            "buttons": [
+                {
+                    "name": "TacticExercises",
+                    "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                    "text": "",
+                    "x": 1477,
+                    "y": 602,
+                    "canvas_order": 0,
+                }
+            ],
+        }
+        loc4 = graph.resolve_location(quest_ui)
+        res4 = nav.step_toward(target, loc4, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res4.status == NavStatus.STEPPED
+        assert res4.edge is not None and res4.edge.dst == target
+        assert spy.button_clicks[-1][0] == "GameUi/QuestTop/Container/TacticExercises/TacticExercises"
+
+        # Step 5: Arrived at SchoolTacticalExercise.
+        arrived_loc = ResolvedLocation(node_id=target, screen_state=ScreenState.EXERCISES)
+        res5 = nav.step_toward(target, arrived_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res5.status == NavStatus.ARRIVED
+
+        # Also verify fallback to click_client when input_ctrl has no click_button.
+        client_spy = SpyClientOnlyInput()
+        client_nav = ScreenNavigator(graph, client_spy, logger)
+        res_client = client_nav.step_toward(target, loc3, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res_client.status == NavStatus.STEPPED
+        assert len(client_spy.client_clicks) == 1
+        assert client_spy.client_clicks[0] == (101, (1147, 946), CANONICAL_SIZE)
+    finally:
+        logger.close()
+
+
+def test_screen_navigator_reports_stuck_after_repeated_edge_failures(tmp_path: Path) -> None:
+    graph = NavigationGraph.load_default()
+    logger = _make_logger(tmp_path)
+    try:
+        spy = SpyBridgeInput()
+        nav = ScreenNavigator(graph, spy, logger, max_same_edge_retries=3)
+
+        stuck_loc = ResolvedLocation(
+            node_id="Home",
+            screen_state=ScreenState.OUTSIDE_MAZE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.OUTSIDE_MAZE,
+                node_id="Home",
+                buttons={"quest_tab": (1147, 946)},
+                button_paths={"quest_tab": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton"},
+            ),
+        )
+
+        for _ in range(3):
+            res = nav.step_toward("SchoolTacticalExercise", stuck_loc, hwnd=101, client_size=CANONICAL_SIZE)
+            assert res.status == NavStatus.STEPPED
+
+        stuck_res = nav.step_toward("SchoolTacticalExercise", stuck_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert stuck_res.status == NavStatus.STUCK
+        assert len(spy.button_clicks) == 3
+
+        # reset() clears the retry streak.
+        nav.reset()
+        after_reset = nav.step_toward("SchoolTacticalExercise", stuck_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert after_reset.status == NavStatus.STEPPED
+
+        # Unmapped node without unwind buttons returns UNREACHABLE.
+        unmapped_loc = ResolvedLocation(node_id=None, screen_state=ScreenState.UNKNOWN)
+        unreach_res = nav.step_toward("SchoolTacticalExercise", unmapped_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert unreach_res.status == NavStatus.UNREACHABLE
+
+        # Transient click failure (e.g. cooldown) returns WAIT instead of STEPPED.
+        class _FalseClickInput:
+            def click_button(self, *_args: Any, **_kwargs: Any) -> bool:
+                return False
+
+            def click_client(self, *_args: Any, **_kwargs: Any) -> bool:
+                return False
+
+        wait_nav = ScreenNavigator(graph, _FalseClickInput(), logger)
+        wait_step = wait_nav.step_toward("SchoolTacticalExercise", stuck_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert wait_step.status == NavStatus.WAIT
+    finally:
+        logger.close()

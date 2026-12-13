@@ -1869,3 +1869,164 @@ def test_party_setup_with_explore_clicks_explore_instead_of_quest_hub_loop(
         assert ui_inp.clicks[0][1] == (1730, 940)
     finally:
         logger_ui.close()
+
+
+def test_maze_runner_routes_from_sim_hub_via_nav_graph(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    assert MazeRunner.ENTRY_NODES == frozenset({"MazeTop"})
+
+    sim_hub_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Simulate",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/Simulate"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
+                "interactable": True,
+            },
+            {
+                "name": "Button Variant Attribute All",
+                "path": "SimHub/Button Variant Attribute All",
+                "text": "1",
+                "x": 960,
+                "y": 355,
+                "interactable": True,
+            },
+        ],
+    }
+    shop_win_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "Home",
+            "active_window": "GameUi/ShopTopWindow",
+            "ui_stack": [{"type": "Scene", "key": "Home"}],
+            "window_stack": [{"type": "Window", "key": "GameUi/ShopTopWindow"}],
+        },
+        "buttons": [
+            {
+                "name": "CloseButton",
+                "path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                "text": "",
+                "x": 1800,
+                "y": 60,
+                "interactable": True,
+            },
+        ],
+    }
+    quest_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/QuestTop",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "MazeDive",
+                "path": "GameUi/QuestTop/Container/Maze/Maze",
+                "text": "MAZE DIVE",
+                "x": 1577,
+                "y": 400,
+                "interactable": True,
+            },
+        ],
+    }
+    maze_mode_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/QuestTop",
+            "active_window": "GameUi/MazeTopWindow",
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [{"type": "Window", "key": "GameUi/MazeTopWindow"}],
+        },
+        "buttons": [
+            {
+                "name": "NormalButton",
+                "path": "SafeArea/GameUi/MazeTopWindow/Normal",
+                "text": "NORMAL",
+                "x": 715,
+                "y": 752,
+                "interactable": True,
+            },
+        ],
+    }
+
+    blank = Image.new("RGB", CANONICAL_SIZE, (24, 42, 82))
+    uis = [sim_hub_ui, quest_ui, maze_mode_ui, _make_lobby_frame(20)]
+    win_ctrl = FakeWindowController([blank, blank, blank, _make_lobby_frame(20)])
+
+    class _MazeNavInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            return {"ok": True, "in_battle": False, "maze": {"lobby_area": 20}}
+
+        def get_ui(self) -> dict[str, Any]:
+            idx = win_ctrl.idx
+            if idx < 3:
+                return uis[idx]
+            return {"ok": True, "active_screen": "MazeTop", "buttons": [{"name": "PrepareButton", "path": "PreparationButton", "text": "Prepare", "x": 1720, "y": 830}]}
+
+    inp = _MazeNavInput(on_click=lambda _xy: win_ctrl.advance())
+    logger = AssistLogger(tmp_path / "maze_from_sim")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner.step_once()
+        assert "Back out" in res1 or res1.startswith("Nav -> ")
+        res2 = runner.step_once()
+        assert res2 == "Nav -> MAZE DIVE"
+        res3 = runner.step_once()
+        assert res3 == "Nav -> Maze Mode NORMAL"
+        res4 = runner.step_once()
+        assert res4 == "Lobby -> Prepare"
+        assert inp.canonical_points == [(70, 50), (1577, 400), (715, 752), (1720, 830)]
+    finally:
+        logger.close()
+
+    # ShopTopWindow (non-home OUTSIDE_MAZE node) delegates via ScreenNavigator
+    win_shop = FakeWindowController([blank])
+
+    class _ShopInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            return {"ok": True, "in_battle": False}
+
+        def get_ui(self) -> dict[str, Any]:
+            return shop_win_ui
+
+    inp_shop = _ShopInput()
+    logger_shop = AssistLogger(tmp_path / "maze_from_shop")
+    try:
+        runner_shop = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_shop,
+            inp_shop,
+            ocr_engine,
+            logger_shop,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res_shop = runner_shop.step_once()
+        assert res_shop.startswith("Nav -> ")
+        assert inp_shop.canonical_points == [(1800, 60)]
+    finally:
+        logger_shop.close()

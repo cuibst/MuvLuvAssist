@@ -503,7 +503,7 @@ def test_daily_routine_cross_phase_handoff_from_sim_stage_and_exercises_to_maze(
         assert summary["cancelled"] is False
         assert summary["phases"] == ["simulation", "exercises", "maze_dive"]
         assert inp.canonical_points == [
-            (72, 52),     # _return_to_hub: SIM_STAGE -> SIM_HUB
+            (682, 946),   # _return_to_hub: SIM_STAGE -> Home (1-hop home_tab)
             (72, 52),     # _return_to_hub: SIM_HUB -> Quest
             (1480, 605),  # ExercisesRunner: Quest -> TacticExercises
             (72, 52),     # _return_to_hub: EXERCISES -> Quest
@@ -599,3 +599,269 @@ def test_daily_routine_f8_pause_then_f9_stop_mid_phase(
             daily_mod.ExercisesRunner = orig_ex  # type: ignore[misc]
     finally:
         logger.close()
+
+
+def test_daily_routine_routes_from_sim_defeat_to_exercises_via_nav_graph(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    from muvluv_assist.config import ExercisesConfig
+    from muvluv_assist.exercises.runner import ExercisesRunner
+
+    defeat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "buttons": [
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Replay Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Replay Button",
+                "text": "Retry",
+                "x": 1725,
+                "y": 938,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    home_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "Home",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1147,
+                "y": 946,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+        ],
+    }
+    quest_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/QuestTop",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "TacticExercises",
+                "path": "GameUi/QuestTop/Container/TacticExercises/TacticExercises",
+                "text": "Exercises",
+                "x": 1477,
+                "y": 602,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+        ],
+    }
+    ex_ui = _exercises_ui()
+
+    # Phase 2 stops on ResultDefeat (or leaves ResultDefeat visible), then DailyRoutineRunner
+    # routes ResultDefeat -> Home -> QuestTop -> SchoolTacticalExercise for Phase 3.
+    frames = [
+        _make_outside_frame("Defeat"),  # 0: Phase 2 (1 step -> stops after clicking Home, or lingers)
+        _make_outside_frame("Defeat"),  # 1: Between-phase nav sees ResultDefeat -> Home Button
+        _make_outside_frame("Home"),    # 2: Home -> QuestButton -> QuestTop
+        _make_outside_frame("Quest"),   # 3: QuestTop -> TacticExercises -> SchoolTacticalExercise
+        _make_exercises_frame("0 attempts left", disabled_btn=True),  # 4: Exercises stops cleanly
+    ]
+    uis = [defeat_ui, defeat_ui, home_ui, quest_ui, ex_ui]
+    win_ctrl = FakeWindowController(frames)
+
+    class DefeatToExercisesInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            if win_ctrl.idx <= 1:
+                return {"ok": True, "in_battle": False, "last_battle_outcome": "Defeat"}
+            return {
+                "ok": True,
+                "in_battle": False,
+                "exercises": {"attempts_left": 0 if win_ctrl.idx >= 4 else 1, "daily_try_limit": 2},
+            }
+
+        def get_ui(self) -> dict[str, Any]:
+            return uis[win_ctrl.idx]
+
+    inp = DefeatToExercisesInput(on_click=lambda _xy: win_ctrl.advance())
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(tower="all_attributes", max_defeat_retries=0),
+        exercises=ExercisesConfig(stop_on_zero_attempts=True),
+        daily=DailyRoutineConfig(
+            run_extracurricular=False,
+            run_idle_mining=False,
+            run_simulation=True,
+            run_exercises=True,
+            run_maze_dive=False,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_defeat_to_ex")
+    try:
+        runner = DailyRoutineRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run(max_steps_per_phase=3)
+        assert summary["cancelled"] is False
+        assert summary["phases"] == ["simulation", "exercises"]
+        assert inp.canonical_points == [
+            (238, 943),   # Phase 2 SimulationRunner: Defeat limit -> Home Button
+            (238, 943),   # Between-phase nav: lingering ResultDefeat -> Home Button
+            (1147, 946),  # Home -> QuestButton (QuestTop)
+            (1477, 602),  # QuestTop -> TacticExercises (SchoolTacticalExercise)
+        ]
+
+        # Direct _navigate_between_phases call from ResultDefeat to ExercisesRunner.ENTRY_NODES
+        win_ctrl.idx = 1
+        inp.canonical_points.clear()
+        assert runner._navigate_between_phases(ExercisesRunner.ENTRY_NODES) is True
+        assert inp.canonical_points == [(238, 943), (1147, 946), (1477, 602)]
+    finally:
+        logger.close()
+
+
+def test_daily_routine_aborts_on_blocked_active_run_and_preserves_headless_mocks(
+    tmp_path: Path, ocr_engine: OcrEngine, monkeypatch
+):
+    launched: list[str] = []
+
+    class DoneExtra:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+            launched.append("extracurricular")
+
+        def run(self, *, max_steps=None):
+            self.stopped = True
+            return {"collected": 0, "dispatched": 0, "idle_collected": 0}
+
+    class ShouldNotStart:
+        def __init__(self, *args, **kwargs):
+            launched.append("should_not_start")
+            raise AssertionError("Phase 3 must not start when navigation is blocked in active Combat")
+
+    monkeypatch.setattr("muvluv_assist.daily.runner.ExtracurricularRunner", DoneExtra)
+    monkeypatch.setattr("muvluv_assist.daily.runner.ExercisesRunner", ShouldNotStart)
+
+    combat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "nav": {
+            "in_transition": False,
+            "active_node": "Combat",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Battle"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1807,
+                "y": 94,
+                "interactable": True,
+            },
+        ],
+    }
+
+    class CombatBlockedInput(RecordingInput):
+        def get_state(self) -> dict[str, Any]:
+            return {"ok": True, "in_battle": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            return combat_ui
+
+    win_ctrl = FakeWindowController([_make_outside_frame("Battle")])
+    inp = CombatBlockedInput()
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        daily=DailyRoutineConfig(
+            run_extracurricular=True,
+            run_idle_mining=False,
+            run_simulation=False,
+            run_exercises=True,
+            run_maze_dive=False,
+        ),
+    )
+    logger = AssistLogger(tmp_path / "logs_blocked")
+    try:
+        runner = DailyRoutineRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary = runner.run()
+        assert runner.stopped is True
+        assert summary["cancelled"] is True
+        assert summary["phases"] == ["extracurricular"]
+        assert launched == ["extracurricular"]
+        assert inp.canonical_points == []
+        log_text = (tmp_path / "logs_blocked" / "status.log").read_text(encoding="utf-8")
+        assert "Blocked" in log_text or "blocked" in log_text
+    finally:
+        logger.close()
+
+    # Preserve headless FakeWindowController([]) mocks across all enabled phases
+    class HeadlessExtra:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run(self, *, max_steps=None):
+            self.stopped = True
+            return {"collected": 0, "dispatched": 0, "idle_collected": 0}
+
+    class HeadlessEx:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run(self, *, max_steps=None):
+            self.stopped = True
+            return 0
+
+    monkeypatch.setattr("muvluv_assist.daily.runner.ExtracurricularRunner", HeadlessExtra)
+    monkeypatch.setattr("muvluv_assist.daily.runner.ExercisesRunner", HeadlessEx)
+    logger2 = AssistLogger(tmp_path / "logs_headless")
+    try:
+        runner2 = DailyRoutineRunner(
+            cfg,
+            FakeWindowController([]),
+            RecordingInput(),
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        summary2 = runner2.run()
+        assert runner2.stopped is False
+        assert summary2["cancelled"] is False
+        assert summary2["phases"] == ["extracurricular", "exercises"]
+    finally:
+        logger2.close()

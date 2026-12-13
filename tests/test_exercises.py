@@ -907,3 +907,355 @@ def test_exercises_victory_with_coexisting_skip_button_and_in_battle_not_hijacke
         assert inp.canonical_points == [(1725, 932)]
     finally:
         logger.close()
+
+
+def _exercises_defeat_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "buttons": [
+            {
+                "name": "Replay Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Replay Button",
+                "text": "Retry",
+                "x": 1725,
+                "y": 938,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("max_defeat_retries", [0, 1, 2])
+def test_exercises_defeat_retry_counts(
+    tmp_path: Path, ocr_engine: OcrEngine, max_defeat_retries: int
+):
+    frames = [_make_defeat_frame() for _ in range(max_defeat_retries + 2)]
+    win_ctrl = FakeWindowController(frames)
+    stopped_on_click: list[bool] = []
+    runner_ref: list[ExercisesRunner] = []
+
+    def _on_click(_xy: tuple[int, int]) -> None:
+        if runner_ref:
+            stopped_on_click.append(runner_ref[0].stopped)
+        win_ctrl.advance()
+
+    inp = ScriptedBridgeInput(
+        on_click=_on_click,
+        state_fn=lambda: {
+            "ok": True,
+            "in_battle": False,
+            "last_battle_outcome": "Defeat",
+            "exercises": {"attempts_left": 1},
+        },
+        ui_fn=_exercises_defeat_ui,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(max_defeat_retries=max_defeat_retries),
+    )
+    logger = AssistLogger(tmp_path / f"logs_defeat_{max_defeat_retries}")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner_ref.append(runner)
+
+        for _ in range(max_defeat_retries):
+            assert runner.step_once() == "Defeat -> retry"
+            assert runner.stopped is False
+
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+        assert inp.canonical_points == [(1725, 938)] * max_defeat_retries + [(238, 943)]
+        assert stopped_on_click == [False] * (max_defeat_retries + 1)
+    finally:
+        logger.close()
+
+
+def test_exercises_finish_screen_clicks_next_and_completes_run(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    finish_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/SchoolTacticalExercise",
+            "active_window": None,
+            "ui_stack": [
+                {"type": "Scene", "key": "Home"},
+                {"type": "Component", "key": "GameUi/SchoolTacticalExercise"},
+            ],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Scale Button Variant Preparation",
+                "path": "Footer/Scale Button Variant Preparation",
+                "text": "Ready",
+                "x": 1693,
+                "y": 831,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1720,
+                "y": 935,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    frames = [_make_victory_frame(), _make_exercises_frame()]
+    uis = [finish_ui, _exercises_ui()]
+    win_ctrl = FakeWindowController(frames)
+
+    def _state_fn() -> dict[str, Any]:
+        if win_ctrl.idx == 0:
+            return {
+                "ok": True,
+                "in_battle": False,
+                "last_battle_type": "ScoreAttack",
+                "exercises": {"attempts_left": 1},
+            }
+        return {
+            "ok": True,
+            "in_battle": False,
+            "exercises": {"attempts_left": 0},
+        }
+
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=_state_fn,
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        exercises=ExercisesConfig(stop_on_zero_attempts=True),
+    )
+    logger = AssistLogger(tmp_path / "logs_finish")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Victory -> Next"
+        assert runner.completed_runs == 1
+        assert inp.canonical_points == [(1720, 935)]
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+    finally:
+        logger.close()
+
+
+def test_exercises_combat_skip_loop_trips_guard_and_stops(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    win_ctrl = FakeWindowController([_make_combat_frame()] * 25)
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": True, "last_battle_outcome": None},
+        ui_fn=_combat_ui,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, bypass_skip_lock=False),
+        combat=CombatConfig(skip_retry_sec=0.0),
+        exercises=ExercisesConfig(auto_skip=True),
+    )
+    logger = AssistLogger(tmp_path / "logs_ex_skip_cap")
+    try:
+        runner = ExercisesRunner(
+            cfg,
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner.run(max_steps=30)
+        assert runner.stopped is True
+        assert inp.canonical_points == [(1802, 96)] * 20
+        assert list(
+            (tmp_path / "logs_ex_skip_cap" / "stalls").glob("*_exercises_stuck_combat.png")
+        )
+    finally:
+        logger.close()
+
+    # No SKIP click or direct bridge skip occurs when last_battle_outcome is already set
+    win_ctrl2 = FakeWindowController([_make_combat_frame()])
+    inp2 = ScriptedBridgeInput(
+        state_fn=lambda: {"ok": True, "in_battle": False, "last_battle_outcome": "Victory"},
+        ui_fn=_combat_ui,
+    )
+    cfg2 = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, bypass_skip_lock=True),
+        combat=CombatConfig(skip_retry_sec=0.0),
+        exercises=ExercisesConfig(auto_skip=True),
+    )
+    logger2 = AssistLogger(tmp_path / "logs_ex_skip_outcome")
+    try:
+        runner2 = ExercisesRunner(
+            cfg2,
+            win_ctrl2,
+            inp2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner2.step_once() == "WAIT"
+        assert inp2.clicks == []
+        assert inp2.skip_calls == 0
+    finally:
+        logger2.close()
+
+
+def test_exercises_runner_routes_from_sim_stage(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    assert ExercisesRunner.ENTRY_NODES == frozenset({"SchoolTacticalExercise"})
+
+    sim_stage_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/SimulateStageSelection",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/SimulateStageSelection"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1147,
+                "y": 946,
+                "interactable": True,
+            },
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 682,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    blank = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
+    uis = [sim_stage_ui, _quest_ui(), _exercises_ui()]
+    win_ctrl = FakeWindowController([blank, blank, blank])
+    inp = ScriptedBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": False, "exercises": {"attempts_left": 1}},
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    logger = AssistLogger(tmp_path / "logs_ex_from_sim")
+    try:
+        runner = ExercisesRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner.step_once()
+        assert res1.startswith("Nav -> ")
+        res2 = runner.step_once()
+        assert res2 == "Nav -> TacticExercises"
+        res3 = runner.step_once()
+        assert res3 == "Exercises -> Ready"
+        assert inp.canonical_points == [(1147, 946), (1480, 605), (1700, 835)]
+    finally:
+        logger.close()
+
+    # Mid-maze relic selection must stop cleanly with 0 clicks
+    relic_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/MazeRelicSelection",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Maze"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 682,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    win_b = FakeWindowController([blank])
+    inp_b = ScriptedBridgeInput(
+        state_fn=lambda: {"ok": True, "in_battle": False, "maze": {"phase": "RelicSelection"}},
+        ui_fn=lambda: relic_ui,
+    )
+    logger_b = AssistLogger(tmp_path / "logs_ex_mid_maze")
+    try:
+        runner_b = ExercisesRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_b,
+            inp_b,
+            ocr_engine,
+            logger_b,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_b.step_once() == "STOP"
+        assert runner_b.stopped is True
+        assert inp_b.canonical_points == []
+    finally:
+        logger_b.close()

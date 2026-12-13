@@ -14,6 +14,7 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import make_win32_hotkey_checker, resolve_hotkey_vk
 from muvluv_assist.maze.states import ScreenObservation, ScreenState, classify_screen
 from muvluv_assist.maze.ui_graph import UiNodeMatch, resolve_ui_graph
+from muvluv_assist.nav import NavStatus, NavigationGraph, ResolvedLocation, ScreenNavigator
 from muvluv_assist.vision.roi import PROMO_CLOSE_X, PROMO_OK_CENTER, pil_to_bgr
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.win32.input import InputController
@@ -48,6 +49,8 @@ def _memory_tag(src: str, has_memory: bool) -> str:
 class ExtracurricularRunner:
     """Drives Extracurricular (VolunteerWindow) and Idle Mining (IdleActivityWindow) FSM."""
 
+    ENTRY_NODES: frozenset[str] = frozenset({"VolunteerWindow", "IdleActivityWindow"})
+
     def __init__(
         self,
         cfg: AppConfig,
@@ -73,6 +76,8 @@ class ExtracurricularRunner:
         self._monotonic = monotonic_fn
         self._pause_vk = resolve_hotkey_vk(cfg.runner.pause_hotkey)
         self._stop_vk = resolve_hotkey_vk(cfg.runner.stop_hotkey)
+        self._nav_graph = NavigationGraph.load_default()
+        self._navigator = ScreenNavigator(self._nav_graph, input_ctrl, logger)
 
         ec = cfg.extracurricular
         self.done_extracurricular: bool = (not ec.enabled) or (
@@ -307,25 +312,73 @@ class ExtracurricularRunner:
         )
         return "Promo -> dismiss"
 
+    def _nav_target_nodes(self) -> frozenset[str]:
+        if not self.done_extracurricular:
+            return frozenset({"VolunteerWindow"})
+        return frozenset({"IdleActivityWindow"})
+
+    def _skip_extracurricular_via_memory(self) -> bool:
+        if self.done_extracurricular:
+            return False
+        extra = self._extracurricular_state()
+        counts = self._extra_slot_counts(extra) if extra is not None else None
+        if counts is None:
+            return False
+        done_count, _, unset_count = counts
+        needs_collect = self.cfg.extracurricular.collect_all and done_count > 0
+        needs_dispatch = self.cfg.extracurricular.do_all and unset_count > 0
+        if needs_collect or needs_dispatch:
+            return False
+        self.done_extracurricular = True
+        self.logger.status(
+            f"[Extracurricular] [MemoryDB] Already complete "
+            f"(done={done_count}, unset={unset_count}) -> skipping"
+        )
+        if self.done_idle:
+            self.stopped = True
+            return True
+        return False
+
+    def _delegate_to_navigator(
+        self,
+        location: ResolvedLocation,
+        hwnd: int,
+        client_size: tuple[int, int],
+        get_frame: Callable[[], tuple[Image.Image | None, np.ndarray | None]],
+    ) -> str | None:
+        nav_res = self._navigator.step_toward(
+            self._nav_target_nodes(), location, hwnd, client_size
+        )
+        if nav_res.status == NavStatus.BLOCKED_IN_ACTIVE_RUN:
+            self.logger.status(
+                f"[Activities | Nav] Blocked in active run "
+                f"(node={location.node_id!r}, state={location.screen_state.value}) -> stopping cleanly"
+            )
+            self.stopped = True
+            return "STOP"
+        if nav_res.status == NavStatus.STEPPED:
+            self.logger.status(f"[Activities | Nav] {nav_res.action}")
+            return f"Nav -> {nav_res.action}"
+        if nav_res.status == NavStatus.WAIT:
+            return "WAIT"
+        if nav_res.status == NavStatus.STUCK:
+            stall_img, _ = get_frame()
+            if stall_img is not None:
+                stall_path = self.logger.save_stall_frame(stall_img, "activities_nav_stuck")
+                self.logger.status(
+                    f"[Activities | Nav] Stuck ({nav_res.action}, saved {stall_path.name}) -> stopping"
+                )
+            else:
+                self.logger.status(f"[Activities | Nav] Stuck ({nav_res.action}) -> stopping")
+            self.stopped = True
+            return "STOP"
+        return None
+
     def _handle_outside_maze(
         self, obs: ScreenObservation, hwnd: int, client_size: tuple[int, int]
     ) -> str:
-        if not self.done_extracurricular:
-            extra = self._extracurricular_state()
-            counts = self._extra_slot_counts(extra) if extra is not None else None
-            if counts is not None:
-                done_count, _, unset_count = counts
-                needs_collect = self.cfg.extracurricular.collect_all and done_count > 0
-                needs_dispatch = self.cfg.extracurricular.do_all and unset_count > 0
-                if not needs_collect and not needs_dispatch:
-                    self.done_extracurricular = True
-                    self.logger.status(
-                        f"[Extracurricular] [MemoryDB] Already complete "
-                        f"(done={done_count}, unset={unset_count}) -> skipping"
-                    )
-                    if self.done_idle:
-                        self.stopped = True
-                        return "STOP"
+        if self._skip_extracurricular_via_memory():
+            return "STOP"
 
         is_quest_hub = (
             self._ui_btn("quest_extracurricular") is not None
@@ -654,6 +707,21 @@ class ExtracurricularRunner:
                     return "STOP"
                 return "WAIT"
             obs = classify_screen(cap_bgr, self.ocr, prev_bgr=self._prev_bgr)
+            if obs.state == ScreenState.UNKNOWN and self._tick_ui_payload is not None:
+                pre_loc = self._nav_graph.resolve_location(
+                    self._tick_ui_payload,
+                    self._tick_live_state,
+                    ui_match=self._tick_ui_match,
+                )
+                if pre_loc.node_id is not None and pre_loc.screen_state != ScreenState.UNKNOWN:
+                    obs = ScreenObservation(
+                        state=pre_loc.screen_state,
+                        area=None,
+                        progress=None,
+                        ore=None,
+                        header_text=pre_loc.node_id,
+                        node_id=pre_loc.node_id,
+                    )
 
         self.last_state = obs.state
         if obs.state == ScreenState.TRANSITION:
@@ -677,6 +745,24 @@ class ExtracurricularRunner:
         self._unknown_wait_logged = False
         self._update_panel(obs.state.value)
 
+        location = self._nav_graph.resolve_location(
+            self._tick_ui_payload,
+            self._tick_live_state,
+            obs,
+            ui_match=self._tick_ui_match,
+        )
+
+        def _handle_outside_or_nav() -> str:
+            if self._skip_extracurricular_via_memory():
+                return "STOP"
+            if location.node_id is not None and location.node_id not in ("Home", "QuestTop"):
+                nav_action = self._delegate_to_navigator(
+                    location, info.hwnd, client_size, _ensure_frame
+                )
+                if nav_action is not None:
+                    return nav_action
+            return self._handle_outside_maze(obs, info.hwnd, client_size)
+
         handlers: dict[ScreenState, Callable[[], str]] = {
             ScreenState.TITLE_SCREEN: lambda: self._handle_title_screen(
                 obs, info.hwnd, client_size
@@ -684,9 +770,7 @@ class ExtracurricularRunner:
             ScreenState.PROMO_POPUP: lambda: self._handle_promo(
                 obs, info.hwnd, client_size
             ),
-            ScreenState.OUTSIDE_MAZE: lambda: self._handle_outside_maze(
-                obs, info.hwnd, client_size
-            ),
+            ScreenState.OUTSIDE_MAZE: _handle_outside_or_nav,
             ScreenState.EXTRACURRICULAR: lambda: self._handle_extracurricular(
                 info.hwnd, client_size
             ),
@@ -696,16 +780,26 @@ class ExtracurricularRunner:
         }
         handler = handlers.get(obs.state)
         if handler is None:
-            if (
-                self.unknown_since is not None
-                and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
-            ):
-                _ensure_frame()
-            if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
-                return "STOP"
-            return "WAIT"
-
-        action_result = handler()
+            nav_action = self._delegate_to_navigator(
+                location, info.hwnd, client_size, _ensure_frame
+            )
+            if nav_action is not None:
+                if nav_action in ("WAIT", "STOP"):
+                    self._last_action_key = None
+                    self._same_action_count = 0
+                    return nav_action
+                action_result = nav_action
+            else:
+                if (
+                    self.unknown_since is not None
+                    and (now - self.unknown_since) >= self.cfg.runner.stall_timeout_sec
+                ):
+                    _ensure_frame()
+                if self._check_stall(now, rgb_img, f"unexpected_{obs.state.value.lower()}"):
+                    return "STOP"
+                return "WAIT"
+        else:
+            action_result = handler()
         if action_result in ("WAIT", "STOP", "PAUSED"):
             self._last_action_key = None
             self._same_action_count = 0

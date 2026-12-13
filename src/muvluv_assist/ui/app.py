@@ -76,7 +76,7 @@ from muvluv_assist.ui.theme import (
     MASCOT_OPACITY,
     MIN_WINDOW_SIZE,
     NAV_WIDTH,
-    apply_app_font,
+    apply_app_theme,
     apply_no_focus,
     build_app_qss,
     make_hairline,
@@ -715,15 +715,14 @@ class MainWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(*MIN_WINDOW_SIZE)
         self.resize(*DEFAULT_WINDOW_SIZE)
-        apply_app_font(QApplication.instance())
-        self.setStyleSheet(
-            build_app_qss(
-                _CHECK_SVG,
-                _CHEVRON_SVG,
-                _CHEVRON_UP_SVG,
-                glass_alpha=GLASS_ALPHA,
-            )
+        qss = build_app_qss(
+            _CHECK_SVG,
+            _CHEVRON_SVG,
+            _CHEVRON_UP_SVG,
+            glass_alpha=GLASS_ALPHA,
         )
+        apply_app_theme(QApplication.instance(), qss)
+        self.setStyleSheet(qss)
 
         self._build_ui()
         self.rdp_log_signal.connect(self.append_log)
@@ -2737,6 +2736,7 @@ def launch_ui(
 ) -> int:
     """Create the Qt application and run the Muv-LuvAssist desktop UI event loop."""
     app = QApplication.instance() or QApplication(sys.argv)
+    apply_app_theme(app)
     win = MainWindow(config_path=config_path, log_dir=log_dir, verbose=verbose)
     win.show()
     return int(app.exec())

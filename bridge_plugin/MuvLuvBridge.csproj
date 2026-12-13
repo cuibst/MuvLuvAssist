@@ -27,5 +27,6 @@
     <Reference Include="$(GameDir)\BepInEx\interop\GameUi.dll" />
     <Reference Include="$(GameDir)\BepInEx\interop\UniRx.dll" />
     <Reference Include="$(GameDir)\BepInEx\interop\Noa.NoaDebugger.Runtime.dll" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UiComponentSystem.dll" Condition="Exists('$(GameDir)\BepInEx\interop\UiComponentSystem.dll')" />
   </ItemGroup>
 </Project>

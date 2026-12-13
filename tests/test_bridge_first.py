@@ -1896,3 +1896,197 @@ def test_maze_runner_event_outcome_next_and_non_maze_backout_use_click_button(
         ]
     finally:
         logger2.close()
+
+
+def test_result_nav_takes_precedence_over_exercises_and_skip():
+    from muvluv_assist.maze.ui_graph import normalize_nav_key
+
+    assert normalize_nav_key("GameUi/QuestTop") == "QuestTop"
+    assert normalize_nav_key("  GameUi/Start ") == "Title"
+    assert normalize_nav_key("Battle") == "Combat"
+    assert normalize_nav_key(None) is None
+
+    # 1. Exercises FINISH payload with background SchoolTacticalExercise Ready (canvas_order=10)
+    #    AND Result Navigation Next + Home (canvas_order=20) + last_battle_type="ScoreAttack"
+    finish_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/SchoolTacticalExercise",
+            "active_window": None,
+            "ui_stack": [
+                {"type": "Scene", "key": "Home"},
+                {"type": "Component", "key": "GameUi/SchoolTacticalExercise"},
+            ],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Scale Button Variant Preparation",
+                "path": "Footer/Scale Button Variant Preparation",
+                "text": "Ready",
+                "x": 1693,
+                "y": 831,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+            {
+                "name": "Next Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Next Button",
+                "text": "Next",
+                "x": 1720,
+                "y": 935,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    finish_match = resolve_ui_graph(
+        finish_ui,
+        {"ok": True, "in_battle": False, "last_battle_type": "ScoreAttack"},
+    )
+    assert finish_match.state == ScreenState.VICTORY
+    assert finish_match.node_id == "ResultFinish"
+    assert finish_match.battle_type == "ScoreAttack"
+    assert finish_match.buttons["next"] == (1720, 935)
+    assert finish_match.buttons["result_home"] == (238, 943)
+
+    # 2. Simulation DEFEAT payload with background Navigation HUD/Skip Button (canvas_order=0)
+    #    AND Result Navigation/Replay Button + Home Button (canvas_order=20)
+    defeat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1807,
+                "y": 94,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+            {
+                "name": "Replay Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Replay Button",
+                "text": "Retry",
+                "x": 1720,
+                "y": 935,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    for outcome in ("Defeat", None):
+        defeat_match = resolve_ui_graph(
+            defeat_ui,
+            {"ok": True, "in_battle": False, "last_battle_outcome": outcome},
+        )
+        assert defeat_match.state == ScreenState.DEFEAT
+        assert defeat_match.node_id == "ResultDefeat"
+        assert defeat_match.buttons["result_retry"] == (1720, 935)
+        assert defeat_match.buttons["result_home"] == (238, 943)
+
+    # 3. nav.in_transition = True -> TRANSITION
+    transition_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "nav": {
+            "in_transition": True,
+            "active_node": "GameUi/QuestTop",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [],
+        },
+        "buttons": [],
+    }
+    trans_match = resolve_ui_graph(transition_ui)
+    assert trans_match.state == ScreenState.TRANSITION
+    assert trans_match.in_transition is True
+
+    # 4. nav.active_window = "GameUi/SystemSettingWindow" on top of GameUi/QuestTop
+    settings_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/SystemSettingWindow",
+            "active_window": "GameUi/SystemSettingWindow",
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [{"type": "Window", "key": "GameUi/SystemSettingWindow"}],
+        },
+        "buttons": [
+            {
+                "name": "Mining",
+                "path": "GameUi/QuestTop/Container/Mining/Mining",
+                "text": "Extracurricular",
+                "x": 1580,
+                "y": 784,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+            {
+                "name": "DialogCloseButton",
+                "path": "SafeArea/GameUi/SystemSettingWindow/Frame/UpperRight/DialogCloseButton",
+                "text": "",
+                "x": 1805,
+                "y": 65,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+    settings_match = resolve_ui_graph(settings_ui)
+    assert settings_match.state == ScreenState.OUTSIDE_MAZE
+    assert settings_match.node_id == "SystemSettingWindow"
+    assert settings_match.window_stack == ("SystemSettingWindow",)
+    assert settings_match.nav_stack == ("Home", "QuestTop")
+
+    # 5. nav.active_node = "GameUi/Mission" with "Collect All" button -> OUTSIDE_MAZE (NOT EXTRACURRICULAR)
+    mission_ui = {
+        "ok": True,
+        "active_screen": "Home",
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Mission",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/Mission"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "CollectAllButton",
+                "path": "GameUi/Mission/Footer/CollectAllButton",
+                "text": "Collect All",
+                "x": 1600,
+                "y": 900,
+                "canvas_order": 10,
+                "interactable": True,
+            },
+        ],
+    }
+    mission_match = resolve_ui_graph(mission_ui)
+    assert mission_match.state == ScreenState.OUTSIDE_MAZE
+    assert mission_match.node_id == "Mission"
+

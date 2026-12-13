@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import Any
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from muvluv_assist.config import AppConfig, SimulationConfig, WindowConfig, validate_config
+from muvluv_assist.config import (
+    AppConfig,
+    CombatConfig,
+    RunnerConfig,
+    SimulationConfig,
+    WindowConfig,
+    validate_config,
+)
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.states import ScreenState, classify_screen
 from muvluv_assist.simulation.runner import SimulationRunner
@@ -658,3 +666,341 @@ def test_simulation_ui_graph_and_memorydb_tower_pathing(tmp_path: Path, ocr_engi
         assert r2.active_tower == "smart"
     finally:
         logger2.close()
+
+
+class _ScriptedSimBridgeInput(RecordingInput):
+    """RecordingInput with scripted `/state`, `/ui`, and `/battle/skip` responses."""
+
+    def __init__(
+        self,
+        *,
+        on_click=None,
+        state_fn=None,
+        ui_fn=None,
+        skip_fn=None,
+    ) -> None:
+        super().__init__(on_click=on_click)
+        self._state_fn = state_fn
+        self._ui_fn = ui_fn
+        self._skip_fn = skip_fn
+        self.skip_calls: int = 0
+
+    def get_state(self) -> dict[str, Any] | None:
+        return self._state_fn() if self._state_fn is not None else None
+
+    def get_ui(self) -> dict[str, Any] | None:
+        return self._ui_fn() if self._ui_fn is not None else None
+
+    def trigger_battle_skip(self) -> dict[str, Any]:
+        self.skip_calls += 1
+        if self._skip_fn is not None:
+            return self._skip_fn()
+        return {"ok": True, "skipped": True}
+
+
+def _sim_defeat_ui() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active_screen": "Battle",
+        "has_result_nav": True,
+        "buttons": [
+            {
+                "name": "Replay Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Replay Button",
+                "text": "Retry",
+                "x": 1725,
+                "y": 938,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+            {
+                "name": "Home Button",
+                "path": "Safe Area/Center Anchor/Result Navigation/Home Button",
+                "text": "Home",
+                "x": 238,
+                "y": 943,
+                "canvas_order": 20,
+                "interactable": True,
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("max_defeat_retries", [0, 1, 2])
+def test_simulation_defeat_retry_counts_and_exit_home(
+    tmp_path: Path, ocr_engine: OcrEngine, max_defeat_retries: int
+):
+    frames = [_make_defeat_frame() for _ in range(max_defeat_retries + 2)]
+    win_ctrl = FakeWindowController(frames)
+    stopped_on_click: list[bool] = []
+    runner_ref: list[SimulationRunner] = []
+
+    def _on_click(_xy: tuple[int, int]) -> None:
+        if runner_ref:
+            stopped_on_click.append(runner_ref[0].stopped)
+        win_ctrl.advance()
+
+    input_ctrl = _ScriptedSimBridgeInput(
+        on_click=_on_click,
+        state_fn=lambda: {"ok": True, "in_battle": False, "last_battle_outcome": "Defeat"},
+        ui_fn=_sim_defeat_ui,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0),
+        simulation=SimulationConfig(
+            tower="all_attributes",
+            max_defeat_retries=max_defeat_retries,
+        ),
+    )
+    logger = AssistLogger(tmp_path / f"logs_{max_defeat_retries}")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner_ref.append(runner)
+
+        for _ in range(max_defeat_retries):
+            assert runner.step_once() == "Defeat -> retry"
+            assert runner.stopped is False
+
+        assert runner.step_once() == "STOP"
+        assert runner.stopped is True
+        assert input_ctrl.canonical_points == (
+            [(1725, 938)] * max_defeat_retries + [(238, 943)]
+        )
+        # Home click must happen BEFORE stopped is set to True.
+        assert stopped_on_click == [False] * (max_defeat_retries + 1)
+    finally:
+        logger.close()
+
+
+def test_simulation_combat_skip_loop_trips_guard_and_stops(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    combat_frame = Image.new("RGB", CANONICAL_SIZE, (16, 36, 92))
+    combat_ui = {
+        "ok": True,
+        "active_screen": "Battle",
+        "buttons": [
+            {
+                "name": "Skip Button",
+                "path": "Safe Area/Right Top Anchor/Navigation Hud/Skip Button",
+                "text": "SKIP",
+                "x": 1807,
+                "y": 94,
+                "canvas_order": 0,
+                "interactable": True,
+            },
+        ],
+    }
+
+    # 1. Loop guard stops cleanly after 20 consecutive Combat -> SKIP clicks and saves a stall frame
+    win_ctrl = FakeWindowController([combat_frame] * 25)
+    input_ctrl = _ScriptedSimBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": True, "last_battle_outcome": None},
+        ui_fn=lambda: combat_ui,
+    )
+    cfg = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, bypass_skip_lock=False),
+        combat=CombatConfig(skip_retry_sec=0.0),
+        simulation=SimulationConfig(auto_skip=True),
+    )
+    logger = AssistLogger(tmp_path / "sim_skip_cap")
+    try:
+        runner = SimulationRunner(
+            cfg,
+            win_ctrl,
+            input_ctrl,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner.run(max_steps=30)
+        assert runner.stopped is True
+        assert input_ctrl.canonical_points == [(1807, 94)] * 20
+        assert list((tmp_path / "sim_skip_cap" / "stalls").glob("*_sim_stuck_combat.png"))
+    finally:
+        logger.close()
+
+    # 2. No SKIP click or direct bridge skip occurs when last_battle_outcome is already set
+    win_ctrl2 = FakeWindowController([combat_frame])
+    input_ctrl2 = _ScriptedSimBridgeInput(
+        state_fn=lambda: {"ok": True, "in_battle": False, "last_battle_outcome": "Victory"},
+        ui_fn=lambda: combat_ui,
+    )
+    cfg2 = AppConfig(
+        window=WindowConfig(screenshot_interval_sec=0.0, bypass_skip_lock=True),
+        combat=CombatConfig(skip_retry_sec=0.0),
+        simulation=SimulationConfig(auto_skip=True),
+    )
+    logger2 = AssistLogger(tmp_path / "sim_skip_outcome")
+    try:
+        runner2 = SimulationRunner(
+            cfg2,
+            win_ctrl2,
+            input_ctrl2,
+            ocr_engine,
+            logger2,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner2.step_once() == "WAIT"
+        assert input_ctrl2.clicks == []
+        assert input_ctrl2.skip_calls == 0
+    finally:
+        logger2.close()
+
+
+def test_simulation_runner_routes_from_maze_lobby_and_refuses_mid_maze(
+    tmp_path: Path, ocr_engine: OcrEngine
+):
+    assert SimulationRunner.ENTRY_NODES == frozenset({"Simulate", "SimulateStageSelection"})
+
+    maze_lobby_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/MazeTop",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/MazeTop"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
+                "interactable": True,
+            },
+            {
+                "name": "QuestButton",
+                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                "text": "Quest",
+                "x": 1147,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    quest_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/QuestTop",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/QuestTop"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Simulate",
+                "path": "GameUi/QuestTop/Container/Simulate/Simulate",
+                "text": "Simulate Battle",
+                "x": 1245,
+                "y": 590,
+                "interactable": True,
+            },
+        ],
+    }
+    sim_hub_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Simulate",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/Simulate"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "Button Variant Attribute All",
+                "path": "SimHub/Button Variant Attribute All",
+                "text": "1",
+                "x": 960,
+                "y": 355,
+                "interactable": True,
+            },
+        ],
+    }
+
+    blank = Image.new("RGB", CANONICAL_SIZE, (16, 36, 92))
+    win_ctrl = FakeWindowController([blank, blank, blank])
+    uis = [maze_lobby_ui, quest_ui, sim_hub_ui]
+    inp = _ScriptedSimBridgeInput(
+        on_click=lambda _xy: win_ctrl.advance(),
+        state_fn=lambda: {"ok": True, "in_battle": False},
+        ui_fn=lambda: uis[win_ctrl.idx],
+    )
+    logger = AssistLogger(tmp_path / "sim_from_maze_lobby")
+    try:
+        runner = SimulationRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_ctrl,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res1 = runner.step_once()
+        assert res1.startswith("Nav -> ")
+        res2 = runner.step_once()
+        assert res2 == "Nav -> SIMULATE BATTLE"
+        res3 = runner.step_once()
+        assert res3 == "Sim Hub -> all_attributes"
+        assert inp.canonical_points == [(70, 50), (1245, 590), (960, 355)]
+    finally:
+        logger.close()
+
+    # Mid-maze route selection must be refused immediately with 0 clicks
+    route_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/MazeRouteSelection",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Maze"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "HomeButton",
+                "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                "text": "Home",
+                "x": 682,
+                "y": 946,
+                "interactable": True,
+            },
+        ],
+    }
+    win_blocked = FakeWindowController([blank])
+    inp_blocked = _ScriptedSimBridgeInput(
+        state_fn=lambda: {"ok": True, "in_battle": False, "maze": {"phase": "RouteSelection"}},
+        ui_fn=lambda: route_ui,
+    )
+    logger_b = AssistLogger(tmp_path / "sim_mid_maze_blocked")
+    try:
+        runner_b = SimulationRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_blocked,
+            inp_blocked,
+            ocr_engine,
+            logger_b,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner_b.step_once() == "STOP"
+        assert runner_b.stopped is True
+        assert inp_blocked.canonical_points == []
+    finally:
+        logger_b.close()

@@ -9,6 +9,7 @@ datas = [
     ("src/muvluv_assist/ui/chevron_down.svg", "muvluv_assist/ui"),
     ("src/muvluv_assist/ui/chevron_up.svg", "muvluv_assist/ui"),
     ("src/muvluv_assist/data/master_schema.json", "muvluv_assist/data"),
+    ("src/muvluv_assist/data/ui_graph_map.json", "muvluv_assist/data"),
     ("mascot.png", "."),
     ("scripts/setup_local_rdp.ps1", "scripts"),
 ]
