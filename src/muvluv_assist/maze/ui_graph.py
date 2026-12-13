@@ -20,6 +20,86 @@ _SIM_TOWER_BUTTON_NAMES: dict[str, str] = {
 
 _VOLUNTEER_CARD_RE = re.compile(r"volunteerscrollview[^/]*/content/[^/]+/button$")
 
+_NAV_KEY_ALIASES: dict[str, str] = {
+    "Start": "Title",
+    "Battle": "Combat",
+}
+
+_NODE_TO_SCREEN_STATE: dict[str, ScreenState] = {
+    "Title": ScreenState.TITLE_SCREEN,
+    "Home": ScreenState.OUTSIDE_MAZE,
+    "QuestTop": ScreenState.OUTSIDE_MAZE,
+    "MainQuest": ScreenState.OUTSIDE_MAZE,
+    "Episode": ScreenState.OUTSIDE_MAZE,
+    "Friend": ScreenState.OUTSIDE_MAZE,
+    "Gacha": ScreenState.OUTSIDE_MAZE,
+    "ItemList": ScreenState.OUTSIDE_MAZE,
+    "Mission": ScreenState.OUTSIDE_MAZE,
+    "EventMission": ScreenState.OUTSIDE_MAZE,
+    "ChallengeEvent": ScreenState.OUTSIDE_MAZE,
+    "MazeTopWindow": ScreenState.OUTSIDE_MAZE,
+    "ShopTopWindow": ScreenState.OUTSIDE_MAZE,
+    "MenuWindow": ScreenState.OUTSIDE_MAZE,
+    "SystemSettingWindow": ScreenState.OUTSIDE_MAZE,
+    "CharacterTopWindow": ScreenState.OUTSIDE_MAZE,
+    "VolunteerWindow": ScreenState.EXTRACURRICULAR,
+    "VolunteerBulkActivityWindow": ScreenState.EXTRACURRICULAR,
+    "IdleActivityWindow": ScreenState.IDLE_ACTIVITY,
+    "Simulate": ScreenState.SIM_HUB,
+    "SimulateStageSelection": ScreenState.SIM_STAGE,
+    "SchoolTacticalExercise": ScreenState.EXERCISES,
+    "MazeTop": ScreenState.LOBBY,
+    "QuestPreparation": ScreenState.QUEST_PREP,
+    "AutoPartyWindow": ScreenState.QUEST_PREP,
+    "PartyBuffDetailWindow": ScreenState.QUEST_PREP,
+    "Combat": ScreenState.COMBAT,
+    "ResultVictory": ScreenState.VICTORY,
+    "ResultDefeat": ScreenState.DEFEAT,
+    "ResultFinish": ScreenState.VICTORY,
+    "MazeRelicSelection": ScreenState.SELECT_RELIC,
+    "MazeRouteSelection": ScreenState.SELECT_ROUTE,
+    "MazeEvent": ScreenState.EVENT,
+    "MazeRest": ScreenState.REST,
+    "MazeShop": ScreenState.SHOP,
+    "MazeTuneUp": ScreenState.TUNE_UP,
+    "MazeSearchResults": ScreenState.SEARCH_RESULTS,
+    "RewardModalWindow": ScreenState.PROMO_POPUP,
+    "News": ScreenState.PROMO_POPUP,
+    "HelpWindow": ScreenState.PROMO_POPUP,
+    "TipsTextureWindow": ScreenState.PROMO_POPUP,
+    "UserProfileWindow": ScreenState.PROMO_POPUP,
+    "ClearPlayerWindow": ScreenState.PROMO_POPUP,
+    "ItemDetailWindow": ScreenState.PROMO_POPUP,
+    "SearchWindow": ScreenState.PROMO_POPUP,
+    "SortFilterWindow": ScreenState.PROMO_POPUP,
+    "CharacterRoleTipsWindow": ScreenState.PROMO_POPUP,
+    "OrganizationListWindow": ScreenState.PROMO_POPUP,
+}
+
+_MAZE_PHASE_NODES: dict[str, tuple[ScreenState, str]] = {
+    "RelicSelection": (ScreenState.SELECT_RELIC, "MazeRelicSelection"),
+    "RouteSelection": (ScreenState.SELECT_ROUTE, "MazeRouteSelection"),
+    "SearchResults": (ScreenState.SEARCH_RESULTS, "MazeSearchResults"),
+    "TuneUp": (ScreenState.TUNE_UP, "MazeTuneUp"),
+    "EncounterDecision": (ScreenState.EVENT, "MazeEvent"),
+    "EncounterOutcome": (ScreenState.EVENT, "MazeEvent"),
+    "Shop": (ScreenState.SHOP, "MazeShop"),
+}
+
+
+def normalize_nav_key(raw_key: str | None) -> str | None:
+    """Normalize a Unity GameNavigator key into a canonical `ui_graph_map.json` node ID."""
+    if raw_key is None or not isinstance(raw_key, str):
+        return None
+    key = raw_key.strip()
+    if not key:
+        return None
+    if key.lower().startswith("gameui/"):
+        key = key[7:].strip()
+    if not key:
+        return None
+    return _NAV_KEY_ALIASES.get(key, key)
+
 
 @dataclass(frozen=True)
 class UiNodeMatch:
@@ -30,6 +110,11 @@ class UiNodeMatch:
     raw_by_text: dict[str, tuple[int, int]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     button_paths: dict[str, str] = field(default_factory=dict)
+    node_id: str | None = None
+    nav_stack: tuple[str, ...] = ()
+    window_stack: tuple[str, ...] = ()
+    in_transition: bool = False
+    battle_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +135,32 @@ class _UiContext:
 def _parse_int_text(txt: str) -> int | None:
     digits = txt.replace(",", "")
     return int(digits) if digits.isdigit() else None
+
+
+def _canvas_order(btn: dict[str, Any]) -> int:
+    val = btn.get("canvas_order")
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+
+def _extract_nav_stack(items: Any) -> tuple[str, ...]:
+    if not isinstance(items, list):
+        return ()
+    out: list[str] = []
+    for item in items:
+        raw = item.get("key") if isinstance(item, dict) else item
+        norm = normalize_nav_key(raw if isinstance(raw, str) else None)
+        if norm:
+            out.append(norm)
+    return tuple(out)
+
+
+def _resolve_maze_phase(
+    maze_phase: str,
+    mapped: dict[str, tuple[int, int]],
+) -> tuple[ScreenState, str]:
+    if maze_phase in ("EncounterDecision", "EncounterOutcome") and "rest" in mapped:
+        return ScreenState.REST, "MazeRest"
+    return _MAZE_PHASE_NODES[maze_phase]
 
 
 def _extract_entries_and_context(
@@ -78,9 +189,12 @@ def _extract_entries_and_context(
         scale_x = CANONICAL_SIZE[0] / float(screen_size[0])
         scale_y = CANONICAL_SIZE[1] / float(screen_size[1])
 
-    for b in btns:
-        if not isinstance(b, dict):
-            continue
+    ordered_btns = sorted(
+        (b for b in btns if isinstance(b, dict)),
+        key=lambda b: -_canvas_order(b),
+    )
+
+    for b in ordered_btns:
         x = b.get("x")
         y = b.get("y")
         if not isinstance(x, int) or not isinstance(y, int):
@@ -251,6 +365,12 @@ def resolve_ui_graph(
             _setdefault_btn("home_idle_activity", (x, y), raw_path)
         elif "result navigation/home button" in path:
             _setdefault_btn("result_home", (x, y), raw_path)
+        elif (
+            "result navigation/replay button" in path
+            or name in ("replay button", "replaybutton")
+            or txt == "retry"
+        ):
+            _setdefault_btn("result_retry", (x, y), raw_path)
         elif name == "homebutton" or "footerframe/homebuttoncontainer/homebutton" in path:
             _setdefault_btn("home_tab", (x, y), raw_path)
         elif txt == "collect all" or (is_volunteer_btn and name == "ok button variant"):
@@ -378,10 +498,101 @@ def resolve_ui_graph(
 
     in_battle = bool((state_payload or {}).get("in_battle", False))
     active_screen = str(ui_payload.get("active_screen") or "").lower()
+    active_screen_norm = normalize_nav_key(ui_payload.get("active_screen"))
+    maze_phase = str(((state_payload or {}).get("maze") or {}).get("phase") or "")
+
+    raw_nav = ui_payload.get("nav")
+    if not isinstance(raw_nav, dict) and isinstance(state_payload, dict):
+        raw_nav = state_payload.get("nav")
+    nav = raw_nav if isinstance(raw_nav, dict) else None
+    nav_in_transition = bool(nav and nav.get("in_transition") is True)
+    nav_stack = _extract_nav_stack(nav.get("ui_stack")) if nav else ()
+    window_stack = _extract_nav_stack(nav.get("window_stack")) if nav else ()
+    norm_active_window = normalize_nav_key(nav.get("active_window")) if nav else None
+    norm_active_node = normalize_nav_key(nav.get("active_node")) if nav else None
+
+    raw_outcome = (state_payload or {}).get("last_battle_outcome")
+    if raw_outcome is None:
+        raw_outcome = ui_payload.get("last_battle_outcome")
+    outcome = str(raw_outcome or "").strip().lower()
+
+    raw_battle_type = (state_payload or {}).get("last_battle_type")
+    if raw_battle_type is None:
+        raw_battle_type = ui_payload.get("last_battle_type")
+    battle_type = (
+        str(raw_battle_type).strip()
+        if isinstance(raw_battle_type, str) and raw_battle_type.strip()
+        else None
+    )
+    battle_type_norm = (battle_type or "").lower()
+
+    has_result_nav_active = ctx.has_result_nav or (ui_payload.get("has_result_nav") is True)
+    has_result_signals = (
+        "next" in mapped
+        or "result_retry" in mapped
+        or "result_home" in mapped
+        or bool(outcome)
+    )
 
     inferred_state: ScreenState | None = None
-    if ctx.has_modal and ("popup_close" in mapped or "close_x" in mapped):
+    inferred_node_id: str | None = None
+
+    if nav_in_transition:
+        inferred_state = ScreenState.TRANSITION
+        inferred_node_id = None
+    elif has_result_nav_active and has_result_signals:
+        if battle_type_norm == "scoreattack" or norm_active_node == "ResultFinish":
+            inferred_state = ScreenState.VICTORY
+            inferred_node_id = "ResultFinish"
+        elif (
+            "result_retry" in mapped
+            or outcome == "defeat"
+            or norm_active_node == "ResultDefeat"
+        ):
+            inferred_state = ScreenState.DEFEAT
+            inferred_node_id = "ResultDefeat"
+        elif outcome == "victory" or norm_active_node == "ResultVictory":
+            inferred_state = ScreenState.VICTORY
+            inferred_node_id = "ResultVictory"
+        else:
+            inferred_state = None
+            inferred_node_id = None
+    elif norm_active_window is not None:
+        if norm_active_window in _NODE_TO_SCREEN_STATE:
+            inferred_state = _NODE_TO_SCREEN_STATE[norm_active_window]
+        elif "popup_close" in mapped or "close_x" in mapped:
+            inferred_state = ScreenState.PROMO_POPUP
+        else:
+            inferred_state = ScreenState.OUTSIDE_MAZE
+        inferred_node_id = norm_active_window
+    elif norm_active_node is not None and norm_active_node in _NODE_TO_SCREEN_STATE:
+        if norm_active_node == "Combat":
+            if "skip" not in mapped and maze_phase in _MAZE_PHASE_NODES:
+                inferred_state, inferred_node_id = _resolve_maze_phase(maze_phase, mapped)
+            elif "skip" not in mapped and "rest" in mapped:
+                inferred_state, inferred_node_id = ScreenState.REST, "MazeRest"
+            elif "skip" not in mapped and "take_ore" in mapped:
+                inferred_state, inferred_node_id = ScreenState.EVENT, "MazeEvent"
+            elif "skip" not in mapped and "leave" in mapped:
+                inferred_state, inferred_node_id = ScreenState.SHOP, "MazeShop"
+            elif "skip" not in mapped and "select_route" in mapped:
+                inferred_state, inferred_node_id = ScreenState.SELECT_ROUTE, "MazeRouteSelection"
+            elif (
+                "skip" not in mapped
+                and state_payload is not None
+                and state_payload.get("in_battle") is False
+                and bool(outcome)
+            ):
+                inferred_state, inferred_node_id = None, None
+            else:
+                inferred_state, inferred_node_id = ScreenState.COMBAT, "Combat"
+        else:
+            inferred_state = _NODE_TO_SCREEN_STATE[norm_active_node]
+            inferred_node_id = norm_active_node
+    elif ctx.has_modal and ("popup_close" in mapped or "close_x" in mapped):
         inferred_state = ScreenState.PROMO_POPUP
+        if ctx.has_reward_modal:
+            inferred_node_id = "RewardModalWindow"
     elif (
         ctx.has_volunteer_bulk
         or ctx.has_volunteer_window
@@ -390,60 +601,48 @@ def resolve_ui_graph(
         or "volunteer_bulk_ok" in mapped
     ):
         inferred_state = ScreenState.EXTRACURRICULAR
+        if ctx.has_volunteer_bulk or "volunteer_bulk_ok" in mapped:
+            inferred_node_id = "VolunteerBulkActivityWindow"
+        else:
+            inferred_node_id = "VolunteerWindow"
     elif ctx.has_idle_activity or "idle_collect" in mapped or "idle_time_saving" in mapped:
         inferred_state = ScreenState.IDLE_ACTIVITY
+        inferred_node_id = "IdleActivityWindow"
     elif ctx.has_exercises_ui or "exercises_ready" in mapped or "exercises_exchange" in mapped:
         inferred_state = ScreenState.EXERCISES
+        inferred_node_id = "SchoolTacticalExercise"
     elif any(k.startswith("sim_tower_") for k in mapped):
         inferred_state = ScreenState.SIM_HUB
+        inferred_node_id = "Simulate"
     elif "sim_ready" in mapped:
         inferred_state = ScreenState.SIM_STAGE
+        inferred_node_id = "SimulateStageSelection"
     elif "prepare" in mapped:
         inferred_state = ScreenState.LOBBY
+        inferred_node_id = "MazeTop"
     elif "explore" in mapped or "sim_deploy" in mapped or ctx.has_auto_party:
         inferred_state = ScreenState.QUEST_PREP
+        inferred_node_id = "AutoPartyWindow" if ctx.has_auto_party else "QuestPreparation"
     elif "select_route" in mapped:
         inferred_state = ScreenState.SELECT_ROUTE
+        inferred_node_id = "MazeRouteSelection"
     elif "done" in mapped and any(t in by_text for t in ("daily", "mining", "artifacts", "type gear")):
         inferred_state = ScreenState.TUNE_UP
+        inferred_node_id = "MazeTuneUp"
     elif "take_ore" in mapped:
         inferred_state = ScreenState.EVENT
+        inferred_node_id = "MazeEvent"
     elif "rest" in mapped:
         inferred_state = ScreenState.REST
+        inferred_node_id = "MazeRest"
     elif "leave" in mapped:
         inferred_state = ScreenState.SHOP
-    elif ctx.has_result_nav and "next" in mapped:
-        outcome = str((state_payload or {}).get("last_battle_outcome") or "").strip().lower()
-        if outcome == "victory":
-            inferred_state = ScreenState.VICTORY
-        elif outcome == "defeat":
-            inferred_state = ScreenState.DEFEAT
-        else:
-            inferred_state = None
-    elif (maze_phase := str(((state_payload or {}).get("maze") or {}).get("phase") or "")) in (
-        "RelicSelection",
-        "RouteSelection",
-        "SearchResults",
-        "TuneUp",
-        "EncounterDecision",
-        "EncounterOutcome",
-        "Shop",
-    ):
-        _maze_phase_states = {
-            "RelicSelection": ScreenState.SELECT_RELIC,
-            "RouteSelection": ScreenState.SELECT_ROUTE,
-            "SearchResults": ScreenState.SEARCH_RESULTS,
-            "TuneUp": ScreenState.TUNE_UP,
-            "EncounterDecision": ScreenState.EVENT,
-            "EncounterOutcome": ScreenState.EVENT,
-            "Shop": ScreenState.SHOP,
-        }
-        inferred_state = _maze_phase_states[maze_phase]
-    elif "skip" in mapped or (
-        (in_battle or active_screen == "battle")
-        and not (state_payload or {}).get("last_battle_outcome")
-    ):
+        inferred_node_id = "MazeShop"
+    elif maze_phase in _MAZE_PHASE_NODES:
+        inferred_state, inferred_node_id = _resolve_maze_phase(maze_phase, mapped)
+    elif "skip" in mapped or ((in_battle or active_screen == "battle") and not outcome):
         inferred_state = ScreenState.COMBAT
+        inferred_node_id = "Combat"
     elif (
         "quest_extracurricular" in mapped
         or "quest_exercises" in mapped
@@ -454,8 +653,27 @@ def resolve_ui_graph(
         or "maze_mode_normal" in mapped
     ):
         inferred_state = ScreenState.OUTSIDE_MAZE
+        if ctx.has_maze_mode_window or "maze_mode_normal" in mapped:
+            inferred_node_id = "MazeTopWindow"
+        elif (
+            "quest_extracurricular" in mapped
+            or "quest_exercises" in mapped
+            or "simulate_battle" in mapped
+            or "maze_dive" in mapped
+            or active_screen == "questtop"
+        ):
+            inferred_node_id = "QuestTop"
+        elif "home_idle_activity" in mapped or active_screen == "home":
+            inferred_node_id = "Home"
+        elif active_screen_norm in _NODE_TO_SCREEN_STATE:
+            inferred_node_id = active_screen_norm
     elif "popup_close" in mapped and "next" not in mapped:
         inferred_state = ScreenState.PROMO_POPUP
+        if ctx.has_reward_modal:
+            inferred_node_id = "RewardModalWindow"
+
+    if inferred_state is not None and inferred_node_id is None and norm_active_node is not None:
+        inferred_node_id = norm_active_node
 
     return UiNodeMatch(
         state=inferred_state,
@@ -463,4 +681,9 @@ def resolve_ui_graph(
         raw_by_text=by_text,
         metadata=metadata,
         button_paths=button_paths,
+        node_id=inferred_node_id,
+        nav_stack=nav_stack,
+        window_stack=window_stack,
+        in_transition=nav_in_transition,
+        battle_type=battle_type,
     )

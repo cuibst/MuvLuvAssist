@@ -560,3 +560,70 @@ def test_party_setup_with_explore_cta_not_misclassified_as_quest_hub(
     quest_hub_obs = classify_screen(_make_screen("Quest", with_explore=False), ocr_engine)
     assert quest_hub_obs.state == ScreenState.OUTSIDE_MAZE
     assert "quest" in quest_hub_obs.header_text.lower()
+
+
+def test_classify_screen_recognizes_exercises_finish_banner_and_node_ids(
+    ocr_engine: OcrEngine,
+):
+    font_xl = ImageFont.load_default(size=72)
+    font_lg = ImageFont.load_default(size=44)
+    font_sm = ImageFont.load_default(size=28)
+
+    # 1. Exercises FINISH screenshot (FINISH banner + Battle Report + pink Next CTA)
+    finish_img = Image.new("RGB", (1920, 1013), (22, 46, 98))
+    draw = ImageDraw.Draw(finish_img)
+    draw.rectangle((620, 120, 1300, 260), fill=(245, 248, 252))
+    draw.text((810, 145), "FINISH", fill=(245, 70, 145), font=font_xl)
+    draw.rectangle((400, 310, 1520, 770), fill=(245, 248, 252))
+    draw.rectangle((390, 890, 710, 965), fill=(245, 248, 252))
+    draw.text((415, 908), "Battle Report", fill=(30, 40, 60), font=font_sm)
+    draw.rectangle((1540, 810, 1840, 960), fill=(245, 70, 145))
+    draw.text((1640, 865), "Next", fill=(255, 255, 255), font=font_lg)
+    finish_obs = classify_screen(pil_to_bgr(finish_img), ocr_engine)
+    assert finish_obs.state == ScreenState.VICTORY
+    assert finish_obs.node_id == "ResultFinish"
+
+    def _make_badged_frame(badge: str, *, ready_btn: bool = False) -> np.ndarray:
+        img = Image.new("RGB", (1920, 1013), (22, 46, 98))
+        d = ImageDraw.Draw(img)
+        d.rectangle((180, 180, 1740, 760), fill=(215, 225, 240), outline=(90, 140, 200), width=4)
+        d.rectangle((130, 18, 460, 84), fill=(245, 248, 252))
+        d.text((145, 32), badge, fill=(30, 40, 60), font=font_sm)
+        if ready_btn:
+            d.rectangle((1585, 895, 1895, 985), fill=(245, 70, 145))
+            d.text((1675, 920), "Ready", fill=(255, 255, 255), font=font_lg)
+        return pil_to_bgr(img)
+
+    # 2. Home, Quest Hub, Sim Hub, Sim Stage, Exercises -> canonical node_ids
+    home_obs = classify_screen(_make_badged_frame("Home"), ocr_engine)
+    assert home_obs.state == ScreenState.OUTSIDE_MAZE
+    assert home_obs.node_id == "Home"
+
+    quest_obs = classify_screen(_make_badged_frame("Quest"), ocr_engine)
+    assert quest_obs.state == ScreenState.OUTSIDE_MAZE
+    assert quest_obs.node_id == "QuestTop"
+
+    sim_hub_obs = classify_screen(_make_badged_frame("Battle Simulation"), ocr_engine)
+    assert sim_hub_obs.state == ScreenState.SIM_HUB
+    assert sim_hub_obs.node_id == "Simulate"
+
+    sim_stage_obs = classify_screen(
+        _make_badged_frame("Battle Simulation", ready_btn=True), ocr_engine
+    )
+    assert sim_stage_obs.state == ScreenState.SIM_STAGE
+    assert sim_stage_obs.node_id == "SimulateStageSelection"
+
+    ex_obs = classify_screen(_make_badged_frame("Tactical Exercises"), ocr_engine)
+    assert ex_obs.state == ScreenState.EXERCISES
+    assert ex_obs.node_id == "SchoolTacticalExercise"
+
+    # 3. Defeat -> ResultDefeat
+    defeat_img = Image.new("RGB", (1920, 1013), (24, 34, 62))
+    d_def = ImageDraw.Draw(defeat_img)
+    d_def.rectangle((380, 160, 1540, 460), fill=(72, 22, 34), outline=(235, 210, 215), width=4)
+    d_def.text((735, 200), "DEFEAT", fill=(255, 240, 240), font=ImageFont.load_default(size=96))
+    d_def.rectangle((220, 520, 1700, 800), fill=(215, 225, 240))
+    defeat_obs = classify_screen(pil_to_bgr(defeat_img), ocr_engine)
+    assert defeat_obs.state == ScreenState.DEFEAT
+    assert defeat_obs.node_id == "ResultDefeat"
+

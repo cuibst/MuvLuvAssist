@@ -61,8 +61,18 @@ _OUTSIDE_BADGES = frozenset(
     {"group", "quest", "home", "episodes", "students", "items", "recruit", "shop"}
 )
 _VICTORY_RE = re.compile(r"\b(?:VI)?C?TORY\b")
+_FINISH_RE = re.compile(r"\bFINISH\b")
 _DEFEAT_KEYWORDS = ("DEFEAT", "DEFERT", "FAILED", "TRY AGAIN", "RETIRE")
 _SEARCH_AREA_RE = re.compile(r"Area\s*(\d+)", re.IGNORECASE)
+_OUTSIDE_BADGE_NODE_IDS: tuple[tuple[str, str], ...] = (
+    ("home", "Home"),
+    ("quest", "QuestTop"),
+    ("episodes", "Episode"),
+    ("students", "CharacterTopWindow"),
+    ("items", "ItemList"),
+    ("recruit", "Gacha"),
+    ("shop", "ShopTopWindow"),
+)
 
 
 class ScreenState(str, Enum):
@@ -104,6 +114,7 @@ class ScreenObservation:
     progress: str | None = None
     ore: int | None = None
     header_text: str = ""
+    node_id: str | None = None
 
 
 def _is_right_veil_transition(bgr: np.ndarray) -> bool:
@@ -149,6 +160,15 @@ def _has_explore_cta(
     return False
 
 
+def _outside_badge_node_id(badge_tokens: set[str]) -> str | None:
+    if "main" in badge_tokens and "quest" in badge_tokens:
+        return "MainQuest"
+    for token, node_id in _OUTSIDE_BADGE_NODE_IDS:
+        if token in badge_tokens:
+            return node_id
+    return None
+
+
 def _classify_victory_banner(
     bgr: np.ndarray,
     read_text_cached: Callable[[Box], str],
@@ -156,10 +176,25 @@ def _classify_victory_banner(
     if not has_pink_cta_bottom_right(bgr):
         return None
     victory_banner = read_text_cached(_VICTORY_BANNER_BOX)
-    if _VICTORY_RE.search(victory_banner.upper()):
-        return ScreenObservation(state=ScreenState.VICTORY, header_text=victory_banner)
+    banner_upper = victory_banner.upper()
+    if _FINISH_RE.search(banner_upper):
+        return ScreenObservation(
+            state=ScreenState.VICTORY,
+            header_text=victory_banner,
+            node_id="ResultFinish",
+        )
+    if _VICTORY_RE.search(banner_upper):
+        return ScreenObservation(
+            state=ScreenState.VICTORY,
+            header_text=victory_banner,
+            node_id="ResultVictory",
+        )
     if "battle report" in read_text_cached(_VICTORY_REPORT_BOX).lower():
-        return ScreenObservation(state=ScreenState.VICTORY, header_text="VICTORY")
+        return ScreenObservation(
+            state=ScreenState.VICTORY,
+            header_text="VICTORY",
+            node_id="ResultVictory",
+        )
     return None
 
 
@@ -174,15 +209,27 @@ def _classify_banner_state(
 
     defeat_banner = read_text_cached(_DEFEAT_CENTER_BOX)
     if _has_defeat_keyword(defeat_banner.upper()):
-        return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_banner)
+        return ScreenObservation(
+            state=ScreenState.DEFEAT,
+            header_text=defeat_banner,
+            node_id="ResultDefeat",
+        )
     defeat_top = read_text_cached(_DEFEAT_TOP_BANNER_BOX)
     if _has_defeat_keyword(defeat_top.upper()):
-        return ScreenObservation(state=ScreenState.DEFEAT, header_text=defeat_top)
+        return ScreenObservation(
+            state=ScreenState.DEFEAT,
+            header_text=defeat_top,
+            node_id="ResultDefeat",
+        )
     if (
         "RETRY" in read_text_cached(_DEFEAT_RETRY_BOX).upper()
         and "BATTLE REPORT" in read_text_cached(_VICTORY_REPORT_BOX).upper()
     ):
-        return ScreenObservation(state=ScreenState.DEFEAT, header_text="DEFEAT")
+        return ScreenObservation(
+            state=ScreenState.DEFEAT,
+            header_text="DEFEAT",
+            node_id="ResultDefeat",
+        )
     return None
 
 
@@ -212,7 +259,11 @@ def classify_screen(
     # Promo overlays can sit on top of Lobby ("Maze Dive" badge still visible behind them).
     if has_close_x_top_right(bgr):
         if "normal" in read_text_cached(_MAZE_MODE_NORMAL_BOX).lower():
-            return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text="Maze Mode")
+            return ScreenObservation(
+                state=ScreenState.OUTSIDE_MAZE,
+                header_text="Maze Mode",
+                node_id="MazeTopWindow",
+            )
         promo_title = read_text_cached(_PROMO_TITLE_BOX)
         return ScreenObservation(
             state=ScreenState.PROMO_POPUP,
@@ -238,7 +289,11 @@ def classify_screen(
 
     if has_skip_button(bgr):
         combat_hdr = read_text_cached(_COMBAT_TOP_BOX)
-        return ScreenObservation(state=ScreenState.COMBAT, header_text=combat_hdr or "SKIP")
+        return ScreenObservation(
+            state=ScreenState.COMBAT,
+            header_text=combat_hdr or "SKIP",
+            node_id="Combat",
+        )
 
     badge = read_text_cached(TOP_LEFT_BADGE_BOX)
     badge_lower = badge.lower()
@@ -250,6 +305,7 @@ def classify_screen(
             state=ScreenState.TUNE_UP,
             ore=read_int_cached(ORE_PILL_BOX),
             header_text=badge,
+            node_id="MazeTuneUp",
         )
     if "battle simulation" in badge_lower:
         ready_text = read_text_cached(SIM_READY_BTN_BOX).lower()
@@ -258,36 +314,75 @@ def classify_screen(
                 state=ScreenState.SIM_STAGE,
                 area=read_int_cached(SIM_STAGE_BOX),
                 header_text=badge,
+                node_id="SimulateStageSelection",
             )
-        return ScreenObservation(state=ScreenState.SIM_HUB, header_text=badge)
+        return ScreenObservation(
+            state=ScreenState.SIM_HUB,
+            header_text=badge,
+            node_id="Simulate",
+        )
     if (
         "quest preparation" in badge_lower
         or ("quest" in badge_tokens and ("prep" in badge_lower or "party" in badge_lower))
     ):
-        return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
+        return ScreenObservation(
+            state=ScreenState.QUEST_PREP,
+            header_text=badge,
+            node_id="QuestPreparation",
+        )
     if "maze dive" in badge_lower:
         if has_pink_cta_bottom_right(bgr) and _has_explore_cta(bgr, read_text_cached):
-            return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
+            return ScreenObservation(
+                state=ScreenState.QUEST_PREP,
+                header_text=badge,
+                node_id="QuestPreparation",
+            )
         return ScreenObservation(
             state=ScreenState.LOBBY,
             area=read_int_cached(START_AREA_DIGITS_BOX),
             header_text=badge,
+            node_id="MazeTop",
         )
     if "extracurricular" in badge_lower:
-        return ScreenObservation(state=ScreenState.EXTRACURRICULAR, header_text=badge)
+        return ScreenObservation(
+            state=ScreenState.EXTRACURRICULAR,
+            header_text=badge,
+            node_id="VolunteerWindow",
+        )
     if "tactical exercises" in badge_lower or "exercises" in badge_lower:
-        return ScreenObservation(state=ScreenState.EXERCISES, header_text=badge)
+        if has_pink_cta_bottom_right(bgr) and (
+            _FINISH_RE.search(header_upper)
+            or _FINISH_RE.search(read_text_cached(_VICTORY_BANNER_BOX).upper())
+        ):
+            return ScreenObservation(
+                state=ScreenState.VICTORY,
+                header_text="FINISH",
+                node_id="ResultFinish",
+            )
+        return ScreenObservation(
+            state=ScreenState.EXERCISES,
+            header_text=badge,
+            node_id="SchoolTacticalExercise",
+        )
     if badge_tokens & _OUTSIDE_BADGES:
         # Never classify Maze Party Setup (`Explore` CTA visible) as Quest Hub / OUTSIDE_MAZE.
         if ("quest" in badge_tokens or has_pink_cta_bottom_right(bgr)) and _has_explore_cta(
             bgr, read_text_cached
         ):
-            return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge)
-        return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text=badge)
+            return ScreenObservation(
+                state=ScreenState.QUEST_PREP,
+                header_text=badge,
+                node_id="QuestPreparation",
+            )
+        return ScreenObservation(
+            state=ScreenState.OUTSIDE_MAZE,
+            header_text=badge,
+            node_id=_outside_badge_node_id(badge_tokens),
+        )
 
-    for title, cave_state in (
-        ("SELECT RELIC", ScreenState.SELECT_RELIC),
-        ("SELECT ROUTE", ScreenState.SELECT_ROUTE),
+    for title, cave_state, cave_node_id in (
+        ("SELECT RELIC", ScreenState.SELECT_RELIC, "MazeRelicSelection"),
+        ("SELECT ROUTE", ScreenState.SELECT_ROUTE, "MazeRouteSelection"),
     ):
         if title in header_upper:
             return ScreenObservation(
@@ -295,6 +390,7 @@ def classify_screen(
                 progress=parse_ratio(read_text_cached(PROGRESS_BOX)),
                 ore=read_int_cached(_CAVE_ORE_BOX),
                 header_text=title,
+                node_id=cave_node_id,
             )
     if "SEARCH RESULTS" in header_upper:
         prog_text = read_text_cached(_SEARCH_PROGRESS_BOX)
@@ -305,34 +401,72 @@ def classify_screen(
             progress=parse_ratio(prog_text),
             ore=parse_int(ore_text),
             header_text="SEARCH RESULTS",
+            node_id="MazeSearchResults",
         )
 
     home_profile = read_text_cached(_HOME_PROFILE_BOX).lower()
     if "rank" in home_profile and ("power" in home_profile or "total" in home_profile):
-        return ScreenObservation(state=ScreenState.OUTSIDE_MAZE, header_text="Home")
+        return ScreenObservation(
+            state=ScreenState.OUTSIDE_MAZE,
+            header_text="Home",
+            node_id="Home",
+        )
 
     signin_err = read_text_cached(_SIGNIN_ERROR_TITLE_BOX).lower()
     if "sign in failed" in signin_err or "connection failed" in signin_err:
-        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="Sign in failed")
+        return ScreenObservation(
+            state=ScreenState.TITLE_SCREEN,
+            header_text="Sign in failed",
+            node_id="Title",
+        )
     if _has_defeat_keyword(header_upper):
-        return ScreenObservation(state=ScreenState.DEFEAT, header_text=header)
+        return ScreenObservation(
+            state=ScreenState.DEFEAT,
+            header_text=header,
+            node_id="ResultDefeat",
+        )
+    if _FINISH_RE.search(header_upper) and (
+        has_pink_cta_bottom_right(bgr)
+        or "battle report" in read_text_cached(_VICTORY_REPORT_BOX).lower()
+    ):
+        return ScreenObservation(
+            state=ScreenState.VICTORY,
+            header_text=header,
+            node_id="ResultFinish",
+        )
     if "VICTORY" in header_upper:
-        return ScreenObservation(state=ScreenState.VICTORY, header_text=header)
+        return ScreenObservation(
+            state=ScreenState.VICTORY,
+            header_text=header,
+            node_id="ResultVictory",
+        )
 
     if _is_split_scene(bgr):
         split_title = read_text_cached(_SPLIT_TITLE_BOX)
         split_lower = split_title.lower()
         if "breather" in split_lower or "rest" in split_lower:
-            return ScreenObservation(state=ScreenState.REST, header_text=split_title)
+            return ScreenObservation(
+                state=ScreenState.REST,
+                header_text=split_title,
+                node_id="MazeRest",
+            )
         if not split_title:
             choice1 = read_text_cached(EVENT_CHOICE_BOXES[0])
             if "rest" in choice1.lower():
-                return ScreenObservation(state=ScreenState.REST, header_text=choice1)
+                return ScreenObservation(
+                    state=ScreenState.REST,
+                    header_text=choice1,
+                    node_id="MazeRest",
+                )
         # Guard against dark-backed DEFEAT/VICTORY banners shadowing EVENT.
         banner_obs = _classify_banner_state(bgr, read_text_cached)
         if banner_obs is not None:
             return banner_obs
-        return ScreenObservation(state=ScreenState.EVENT, header_text=split_title)
+        return ScreenObservation(
+            state=ScreenState.EVENT,
+            header_text=split_title,
+            node_id="MazeEvent",
+        )
 
     victory_obs = _classify_victory_banner(bgr, read_text_cached)
     if victory_obs is not None:
@@ -343,6 +477,7 @@ def classify_screen(
             state=ScreenState.SHOP,
             ore=read_int_cached(ORE_PILL_BOX),
             header_text="TRANSMISSION",
+            node_id="MazeShop",
         )
 
     if "join" in read_text_cached(_SUPPORT_CARD_JOIN_BOX).lower():
@@ -367,20 +502,36 @@ def classify_screen(
 
     combat_hdr = read_text_cached(_COMBAT_TOP_BOX)
     if "TURN" in combat_hdr.upper() or "QUEST" in combat_hdr.upper():
-        return ScreenObservation(state=ScreenState.COMBAT, header_text=combat_hdr)
+        return ScreenObservation(
+            state=ScreenState.COMBAT,
+            header_text=combat_hdr,
+            node_id="Combat",
+        )
 
     title_touch = read_text_cached(_TITLE_TOUCH_BOX).lower()
     if "touch to start" in title_touch:
-        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="TOUCH TO START")
+        return ScreenObservation(
+            state=ScreenState.TITLE_SCREEN,
+            header_text="TOUCH TO START",
+            node_id="Title",
+        )
     title_logo = read_text_cached(_TITLE_LOGO_BOX).lower()
     if "girls" in title_logo and "garden" in title_logo:
-        return ScreenObservation(state=ScreenState.TITLE_SCREEN, header_text="TOUCH TO START")
+        return ScreenObservation(
+            state=ScreenState.TITLE_SCREEN,
+            header_text="TOUCH TO START",
+            node_id="Title",
+        )
 
     level_up_text = read_text_cached(_LEVEL_UP_BOX)
     if "LEVELUP" in level_up_text.replace(" ", "").upper():
         return ScreenObservation(state=ScreenState.PROMO_POPUP, header_text="LEVEL UP")
 
     if has_pink_cta_bottom_right(bgr) and _has_explore_cta(bgr, read_text_cached):
-        return ScreenObservation(state=ScreenState.QUEST_PREP, header_text=badge or "Explore")
+        return ScreenObservation(
+            state=ScreenState.QUEST_PREP,
+            header_text=badge or "Explore",
+            node_id="QuestPreparation",
+        )
 
     return ScreenObservation(state=ScreenState.UNKNOWN, header_text=header or badge)
