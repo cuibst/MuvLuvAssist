@@ -45,7 +45,7 @@
           "name": "ShopButton",
           "path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
           "text": "Shop",
-          "x": 1610,
+          "x": 1767,
           "y": 946,
           "canvas_order": 0
         },
@@ -362,7 +362,7 @@
           "name": "ShopButton",
           "path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
           "text": "Shop",
-          "x": 1610,
+          "x": 1767,
           "y": 946,
           "canvas_order": 0
         },
@@ -2633,43 +2633,6 @@
           "x": 960,
           "y": 900,
           "canvas_order": 20
-        }
-      ]
-    },
-    "ShopTop": {
-      "node_id": "ShopTop",
-      "screen_state": "OUTSIDE_MAZE",
-      "kind": "screen",
-      "nav_key": "ShopTop",
-      "scene": "Home",
-      "signature_paths": [],
-      "buttons": [
-        {
-          "role": "back",
-          "name": "BackButton",
-          "path": "HeaderUi/LeftTop/Title/BackButton",
-          "text": "",
-          "x": 70,
-          "y": 50,
-          "canvas_order": 0
-        },
-        {
-          "role": "home_tab",
-          "name": "HomeButton",
-          "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
-          "text": "Home",
-          "x": 682,
-          "y": 946,
-          "canvas_order": 0
-        },
-        {
-          "role": "quest_tab",
-          "name": "QuestButton",
-          "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-          "text": "Quest",
-          "x": 1147,
-          "y": 946,
-          "canvas_order": 0
         }
       ]
     },
@@ -5925,7 +5888,7 @@
     },
     "ChallengeEvent": {
       "node_id": "ChallengeEvent",
-      "screen_state": "EXERCISES",
+      "screen_state": "OUTSIDE_MAZE",
       "kind": "screen",
       "nav_key": "GameUi/ChallengeEvent",
       "scene": "Home",
@@ -8276,7 +8239,7 @@
     },
     "EventMission": {
       "node_id": "EventMission",
-      "screen_state": "EXTRACURRICULAR",
+      "screen_state": "OUTSIDE_MAZE",
       "kind": "screen",
       "nav_key": "GameUi/EventMission",
       "scene": "Home",
@@ -9583,7 +9546,7 @@
     },
     "Mission": {
       "node_id": "Mission",
-      "screen_state": "EXTRACURRICULAR",
+      "screen_state": "OUTSIDE_MAZE",
       "kind": "screen",
       "nav_key": "GameUi/Mission",
       "scene": "Home",
@@ -10678,7 +10641,7 @@
     },
     "ShopTopWindow": {
       "node_id": "ShopTopWindow",
-      "screen_state": "EXERCISES",
+      "screen_state": "OUTSIDE_MAZE",
       "kind": "window",
       "nav_key": "GameUi/ShopTopWindow",
       "scene": "Home",
@@ -10719,7 +10682,7 @@
           "canvas_order": 20
         },
         {
-          "role": "",
+          "role": "popup_close",
           "name": "CloseButton",
           "path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
           "text": "",
@@ -12384,7 +12347,7 @@
     },
     "CharacterTopWindow": {
       "node_id": "CharacterTopWindow",
-      "screen_state": "EXERCISES",
+      "screen_state": "OUTSIDE_MAZE",
       "kind": "window",
       "nav_key": "GameUi/CharacterTopWindow",
       "scene": "Home",
@@ -13091,11 +13054,11 @@
     },
     {
       "from": "Home",
-      "to": "ShopTop",
+      "to": "ShopTopWindow",
       "role": "shop_tab",
       "button_path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
       "fallback_xy": [
-        1610,
+        1767,
         946
       ],
       "cost": 2,
@@ -13115,11 +13078,11 @@
     },
     {
       "from": "QuestTop",
-      "to": "ShopTop",
+      "to": "ShopTopWindow",
       "role": "shop_tab",
       "button_path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
       "fallback_xy": [
-        1610,
+        1767,
         946
       ],
       "cost": 2,
@@ -13546,42 +13509,6 @@
       "kind": "close_modal"
     },
     {
-      "from": "ShopTop",
-      "to": "Home",
-      "role": "home_tab",
-      "button_path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
-      "fallback_xy": [
-        682,
-        946
-      ],
-      "cost": 1,
-      "kind": "tab"
-    },
-    {
-      "from": "ShopTop",
-      "to": "QuestTop",
-      "role": "quest_tab",
-      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-      "fallback_xy": [
-        1147,
-        946
-      ],
-      "cost": 1,
-      "kind": "tab"
-    },
-    {
-      "from": "ShopTop",
-      "to": "Home",
-      "role": "back",
-      "button_path": "HeaderUi/LeftTop/Title/BackButton",
-      "fallback_xy": [
-        70,
-        50
-      ],
-      "cost": 1,
-      "kind": "back"
-    },
-    {
       "from": "ResultVictory",
       "to": "Home",
       "role": "result_home",
@@ -13651,7 +13578,7 @@
         62
       ],
       "cost": 1,
-      "kind": "forward"
+      "kind": "close_modal"
     },
     {
       "from": "QuestPreparation",
@@ -14335,7 +14262,7 @@
         60
       ],
       "cost": 1,
-      "kind": "forward"
+      "kind": "close_modal"
     },
     {
       "from": "ChallengeEvent",
@@ -14431,7 +14358,7 @@
         60
       ],
       "cost": 1,
-      "kind": "forward"
+      "kind": "close_modal"
     },
     {
       "from": "ChallengeEvent",
@@ -14480,6 +14407,222 @@
       ],
       "cost": 1,
       "kind": "forward"
+    },
+    {
+      "from": "ShopTopWindow",
+      "to": "Home",
+      "role": "popup_close",
+      "button_path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+      "fallback_xy": [
+        1800,
+        60
+      ],
+      "cost": 1,
+      "kind": "close_modal"
+    },
+    {
+      "from": "QuestTop",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "ChallengeEvent",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "MainQuest",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "MainQuest",
+      "to": "QuestTop",
+      "role": "quest_tab",
+      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+      "fallback_xy": [
+        1147,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "EventMission",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "Friend",
+      "to": "QuestTop",
+      "role": "quest_tab",
+      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+      "fallback_xy": [
+        1147,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "Friend",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "Mission",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "Gacha",
+      "to": "QuestTop",
+      "role": "quest_tab",
+      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+      "fallback_xy": [
+        1147,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "Gacha",
+      "to": "Home",
+      "role": "home_tab",
+      "button_path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+      "fallback_xy": [
+        682,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "Gacha",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "ItemList",
+      "to": "QuestTop",
+      "role": "quest_tab",
+      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+      "fallback_xy": [
+        1147,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "ItemList",
+      "to": "Home",
+      "role": "home_tab",
+      "button_path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+      "fallback_xy": [
+        682,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "ItemList",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
+    },
+    {
+      "from": "Episode",
+      "to": "QuestTop",
+      "role": "quest_tab",
+      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+      "fallback_xy": [
+        1147,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "Episode",
+      "to": "Home",
+      "role": "home_tab",
+      "button_path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+      "fallback_xy": [
+        682,
+        946
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "Episode",
+      "to": "Home",
+      "role": "back",
+      "button_path": "HeaderUi/LeftTop/Title/BackButton",
+      "fallback_xy": [
+        83,
+        56
+      ],
+      "cost": 1,
+      "kind": "back"
     }
   ]
 }

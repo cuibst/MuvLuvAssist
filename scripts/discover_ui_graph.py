@@ -84,6 +84,10 @@ UNSAFE_BUTTON_KEYWORDS: frozenset[str] = frozenset(
         "reset",
         "confirm",
         "flashsale",
+        "gift",
+        "present",
+        "batchdownload",
+        "titlebutton",
     }
 )
 
@@ -132,7 +136,16 @@ _CANONICAL_SCREEN_STATE_BY_NODE: dict[str, str] = {
     "MenuWindow": "OUTSIDE_MAZE",
     "SystemSettingWindow": "OUTSIDE_MAZE",
     "RewardModalWindow": "PROMO_POPUP",
-    "ShopTop": "OUTSIDE_MAZE",
+    "ShopTopWindow": "OUTSIDE_MAZE",
+    "ChallengeEvent": "OUTSIDE_MAZE",
+    "CharacterTopWindow": "OUTSIDE_MAZE",
+    "Mission": "OUTSIDE_MAZE",
+    "EventMission": "OUTSIDE_MAZE",
+    "Episode": "OUTSIDE_MAZE",
+    "Friend": "OUTSIDE_MAZE",
+    "Gacha": "OUTSIDE_MAZE",
+    "ItemList": "OUTSIDE_MAZE",
+    "MainQuest": "OUTSIDE_MAZE",
     "Combat": "COMBAT",
     "ResultVictory": "VICTORY",
     "ResultDefeat": "DEFEAT",
@@ -261,12 +274,32 @@ def _upsert_node(nodes: dict[str, dict[str, Any]], node: dict[str, Any]) -> None
     existing["signature_paths"] = existing_sigs
 
     existing_btns = list(existing.get("buttons") or [])
-    seen_paths = {str(b.get("path") or "") for b in existing_btns if b.get("path")}
+    idx_by_path: dict[str, int] = {
+        str(b.get("path") or ""): i
+        for i, b in enumerate(existing_btns)
+        if b.get("path")
+    }
     for btn in node.get("buttons") or []:
         b_path = str(btn.get("path") or "")
-        if b_path and b_path not in seen_paths:
+        if not b_path:
+            continue
+        if b_path in idx_by_path:
+            cur = existing_btns[idx_by_path[b_path]]
+            if btn.get("name"):
+                cur["name"] = btn["name"]
+            if "text" in btn:
+                cur["text"] = btn["text"]
+            if "x" in btn:
+                cur["x"] = int(btn["x"])
+            if "y" in btn:
+                cur["y"] = int(btn["y"])
+            if "canvas_order" in btn:
+                cur["canvas_order"] = int(btn["canvas_order"])
+            if btn.get("role"):
+                cur["role"] = btn["role"]
+        else:
+            idx_by_path[b_path] = len(existing_btns)
             existing_btns.append(copy.deepcopy(btn))
-            seen_paths.add(b_path)
     existing["buttons"] = existing_btns
 
 
@@ -522,6 +555,119 @@ def _gameplay_nodes_and_edges() -> tuple[list[dict[str, Any]], list[dict[str, An
     return nodes, edges
 
 
+def _synthesize_persistent_nav_edges(
+    nodes: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> None:
+    """Ensure non-barrier screen nodes expose persistent Home/Quest/Back exit edges."""
+    for node_id, node in nodes.items():
+        if node_id in ACTIVE_RUN_BARRIER_NODES or node.get("kind") != "screen":
+            continue
+        buttons = [b for b in (node.get("buttons") or []) if isinstance(b, dict)]
+        has_back_edge = any(
+            e.get("from") == node_id and e.get("kind") == "back" for e in edges
+        )
+        for btn in buttons:
+            b_name = str(btn.get("name") or "").strip().lower()
+            b_path = str(btn.get("path") or "").strip()
+            b_path_lower = b_path.lower()
+            bx = int(btn.get("x") or 0)
+            by = int(btn.get("y") or 0)
+
+            if node_id != "Home" and (
+                b_name == "homebutton" or "homebuttoncontainer/homebutton" in b_path_lower
+            ):
+                if not any(e.get("from") == node_id and e.get("to") == "Home" for e in edges):
+                    _add_unique_edge(
+                        edges,
+                        _make_edge(
+                            node_id,
+                            "Home",
+                            "home_tab",
+                            b_path,
+                            (bx, by),
+                            cost=1,
+                            kind="tab",
+                        ),
+                    )
+            elif node_id != "QuestTop" and (
+                b_name == "questbutton" or "questbuttoncontainer/questbutton" in b_path_lower
+            ):
+                if not any(e.get("from") == node_id and e.get("to") == "QuestTop" for e in edges):
+                    _add_unique_edge(
+                        edges,
+                        _make_edge(
+                            node_id,
+                            "QuestTop",
+                            "quest_tab",
+                            b_path,
+                            (bx, by),
+                            cost=1,
+                            kind="tab",
+                        ),
+                    )
+            elif (
+                not has_back_edge
+                and node_id not in ("Home", "Title")
+                and (b_name == "backbutton" or "lefttop/title/backbutton" in b_path_lower)
+            ):
+                _add_unique_edge(
+                    edges,
+                    _make_edge(
+                        node_id,
+                        "Home",
+                        "back",
+                        b_path,
+                        (bx, by),
+                        cost=1,
+                        kind="back",
+                    ),
+                )
+                has_back_edge = True
+
+
+def _normalize_graph_invariants(graph: dict[str, Any]) -> None:
+    """Enforce canonical node IDs, screen_state tags, close_modal kinds, and exit edges."""
+    nodes: dict[str, dict[str, Any]] = graph["nodes"]
+    edges: list[dict[str, Any]] = graph["edges"]
+
+    # Unify legacy ShopTop -> ShopTopWindow if present.
+    if "ShopTop" in nodes:
+        shop_top = nodes.pop("ShopTop")
+        if "ShopTopWindow" not in nodes:
+            shop_top["node_id"] = "ShopTopWindow"
+            shop_top["kind"] = "window"
+            shop_top["nav_key"] = "GameUi/ShopTopWindow"
+            nodes["ShopTopWindow"] = shop_top
+
+    deduped_edges: list[dict[str, Any]] = []
+    for edge in edges:
+        if edge.get("from") == "ShopTop":
+            # Drop phantom ShopTop outgoing edges (ShopTopWindow closes via CloseButton).
+            continue
+        if edge.get("to") == "ShopTop":
+            edge["to"] = "ShopTopWindow"
+            if edge.get("role") == "shop_tab":
+                edge["fallback_xy"] = [1767, 946]
+        b_path_lower = str(edge.get("button_path") or "").lower()
+        role_lower = str(edge.get("role") or "").lower()
+        if (
+            "closebutton" in b_path_lower
+            or "close scale button" in b_path_lower
+            or "dialogclosebutton" in b_path_lower
+            or role_lower in ("closebutton", "close_scale_button", "close_x")
+        ):
+            edge["kind"] = "close_modal"
+        _add_unique_edge(deduped_edges, edge)
+    graph["edges"] = deduped_edges
+
+    for node_id, node in nodes.items():
+        if node_id in _CANONICAL_SCREEN_STATE_BY_NODE:
+            node["screen_state"] = _CANONICAL_SCREEN_STATE_BY_NODE[node_id]
+
+    _synthesize_persistent_nav_edges(nodes, graph["edges"])
+
+
 def merge_gameplay_subgraph(graph_data: dict[str, Any]) -> dict[str, Any]:
     """Merge verified combat, result, and active in-maze barrier nodes cleanly into `graph_data`."""
     merged: dict[str, Any] = {
@@ -541,6 +687,7 @@ def merge_gameplay_subgraph(graph_data: dict[str, Any]) -> dict[str, Any]:
         _upsert_node(merged["nodes"], node)
     for edge in gp_edges:
         _add_unique_edge(merged["edges"], edge)
+    _normalize_graph_invariants(merged)
     return merged
 
 
@@ -555,7 +702,7 @@ def build_base_graph() -> dict[str, Any]:
 
     home_tab_btn = _make_button_entry("home_tab", "HomeButton", home_btn_path, "Home", (682, 946))
     quest_tab_btn = _make_button_entry("quest_tab", "QuestButton", quest_btn_path, "Quest", (1147, 946))
-    shop_tab_btn = _make_button_entry("shop_tab", "ShopButton", shop_btn_path, "Shop", (1610, 946))
+    shop_tab_btn = _make_button_entry("shop_tab", "ShopButton", shop_btn_path, "Shop", (1767, 946))
     back_btn = _make_button_entry("back", "BackButton", back_btn_path, "", (70, 50))
     menu_btn = _make_button_entry("menu", "MenuButton", menu_btn_path, "Menu", (1845, 55))
 
@@ -1001,12 +1148,22 @@ def build_base_graph() -> dict[str, Any]:
             ],
         ),
         _make_node(
-            "ShopTop",
+            "ShopTopWindow",
             "OUTSIDE_MAZE",
-            "screen",
-            "ShopTop",
+            "window",
+            "GameUi/ShopTopWindow",
             "Home",
-            buttons=[back_btn, home_tab_btn, quest_tab_btn],
+            signature_paths=["Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton"],
+            buttons=[
+                _make_button_entry(
+                    "popup_close",
+                    "CloseButton",
+                    "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                    "",
+                    (1800, 60),
+                    canvas_order=20,
+                )
+            ],
         ),
     ]
     for node in base_nodes:
@@ -1026,10 +1183,10 @@ def build_base_graph() -> dict[str, Any]:
             kind="forward",
         ),
         _make_edge("Home", "MenuWindow", "menu", menu_btn_path, (1845, 55), cost=2, kind="forward"),
-        _make_edge("Home", "ShopTop", "shop_tab", shop_btn_path, (1610, 946), cost=2, kind="tab"),
+        _make_edge("Home", "ShopTopWindow", "shop_tab", shop_btn_path, (1767, 946), cost=2, kind="tab"),
         # QuestTop transitions
         _make_edge("QuestTop", "Home", "home_tab", home_btn_path, (682, 946), cost=1, kind="tab"),
-        _make_edge("QuestTop", "ShopTop", "shop_tab", shop_btn_path, (1610, 946), cost=2, kind="tab"),
+        _make_edge("QuestTop", "ShopTopWindow", "shop_tab", shop_btn_path, (1767, 946), cost=2, kind="tab"),
         _make_edge("QuestTop", "MenuWindow", "menu", menu_btn_path, (1845, 55), cost=2, kind="forward"),
         _make_edge(
             "QuestTop",
@@ -1272,9 +1429,15 @@ def build_base_graph() -> dict[str, Any]:
             cost=1,
             kind="close_modal",
         ),
-        _make_edge("ShopTop", "Home", "home_tab", home_btn_path, (682, 946), cost=1, kind="tab"),
-        _make_edge("ShopTop", "QuestTop", "quest_tab", quest_btn_path, (1147, 946), cost=1, kind="tab"),
-        _make_edge("ShopTop", "Home", "back", back_btn_path, (70, 50), cost=1, kind="back"),
+        _make_edge(
+            "ShopTopWindow",
+            "Home",
+            "popup_close",
+            "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+            (1800, 60),
+            cost=1,
+            kind="close_modal",
+        ),
     ]
 
     raw = {
@@ -1302,7 +1465,7 @@ class BridgeClient:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             return None
 
-    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"{self.bridge_url}{path}",
@@ -1310,8 +1473,11 @@ class BridgeClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return None
 
     def get_health(self) -> dict[str, Any] | None:
         return self._get("/health")
@@ -1328,7 +1494,7 @@ class BridgeClient:
         x: int | None = None,
         y: int | None = None,
         text: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         payload: dict[str, Any] = {"path": path}
         if text:
             payload["text"] = text
@@ -1537,7 +1703,14 @@ def _classify_edge_kind(src_node: str, dst_node: str, button: dict[str, Any]) ->
         return "result_exit"
     if "footerframe" in path or name in ("homebutton", "questbutton", "shopbutton"):
         return "tab"
-    if "dialogclosebutton" in name or "cancel" in name or text in ("close", "cancel"):
+    if (
+        "dialogclosebutton" in name
+        or "closebutton" in name
+        or "close scale button" in name
+        or ("close" in name and "button" in name and "screenclose" not in name)
+        or "cancel" in name
+        or text in ("close", "cancel")
+    ):
         return "close_modal"
     if "backbutton" in name or "backbutton" in path:
         return "back"
@@ -1718,7 +1891,7 @@ def discover_live_graph(
 
         res = client.click_button(b_path, x=bx, y=by, text=b_text)
         steps_used += 1
-        if not res.get("clicked"):
+        if not res or not res.get("clicked"):
             stagnant_streak += 1
             if stagnant_streak >= 12:
                 break

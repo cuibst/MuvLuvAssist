@@ -17,7 +17,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.discover_ui_graph import (  # noqa: E402
+    ACTIVE_RUN_BARRIER_NODES,
     UNSAFE_BUTTON_KEYWORDS,
+    BridgeClient,
+    _classify_edge_kind,
+    _upsert_node,
     build_base_graph,
     discover_live_graph,
     is_safe_navigation_button,
@@ -64,6 +68,10 @@ def _reachable_from(edges: list[dict[str, Any]], start: str) -> set[str]:
         "Dismantle",
         "Withdraw",
         "Erolabs",
+        "Gift",
+        "Present",
+        "BatchDownload",
+        "TitleButton",
     ],
 )
 def test_is_safe_navigation_button_blocks_destructive_controls(label: str) -> None:
@@ -435,3 +443,241 @@ def test_discover_live_graph_dry_run_and_safe_crawl() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_shop_top_window_unification_and_button_coord_refresh() -> None:
+    graph = build_base_graph()
+    assert "ShopTop" not in graph["nodes"]
+    assert "ShopTopWindow" in graph["nodes"]
+    shop_win = graph["nodes"]["ShopTopWindow"]
+    assert shop_win["kind"] == "window"
+    assert shop_win["nav_key"] == "GameUi/ShopTopWindow"
+    assert shop_win["screen_state"] == "OUTSIDE_MAZE"
+
+    home_shop_btns = [
+        b for b in graph["nodes"]["Home"]["buttons"] if b["name"] == "ShopButton"
+    ]
+    assert home_shop_btns and (home_shop_btns[0]["x"], home_shop_btns[0]["y"]) == (1767, 946)
+    assert any(
+        e["from"] == "Home"
+        and e["to"] == "ShopTopWindow"
+        and e["fallback_xy"] == [1767, 946]
+        for e in graph["edges"]
+    )
+    assert any(
+        e["from"] == "ShopTopWindow" and e["to"] == "Home" and e["kind"] == "close_modal"
+        for e in graph["edges"]
+    )
+
+    # _upsert_node updates coordinates/text/canvas_order on path match while preserving role
+    nodes = {
+        "Home": {
+            "node_id": "Home",
+            "screen_state": "OUTSIDE_MAZE",
+            "kind": "screen",
+            "nav_key": "Home",
+            "scene": "Home",
+            "signature_paths": [],
+            "buttons": [
+                {
+                    "role": "shop_tab",
+                    "name": "ShopButton",
+                    "path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
+                    "text": "Shop",
+                    "x": 1610,
+                    "y": 946,
+                    "canvas_order": 0,
+                }
+            ],
+        }
+    }
+    _upsert_node(
+        nodes,
+        {
+            "node_id": "Home",
+            "screen_state": "OUTSIDE_MAZE",
+            "kind": "screen",
+            "nav_key": "Home",
+            "scene": "Home",
+            "signature_paths": [],
+            "buttons": [
+                {
+                    "role": "",
+                    "name": "ShopButton",
+                    "path": "FooterUi/FooterFrame/ShopButtonContainer/ShopButton",
+                    "text": "Shop",
+                    "x": 1767,
+                    "y": 946,
+                    "canvas_order": 11,
+                }
+            ],
+        },
+    )
+    updated_btn = nodes["Home"]["buttons"][0]
+    assert (updated_btn["x"], updated_btn["y"]) == (1767, 946)
+    assert updated_btn["canvas_order"] == 11
+    assert updated_btn["role"] == "shop_tab"
+
+
+def test_close_edge_classification_and_persistent_exit_synthesis() -> None:
+    assert (
+        _classify_edge_kind(
+            "ShopTopWindow",
+            "ChallengeEvent",
+            {"name": "CloseButton", "path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton", "text": ""},
+        )
+        == "close_modal"
+    )
+    assert (
+        _classify_edge_kind(
+            "PartyBuffDetailWindow",
+            "QuestPreparation",
+            {
+                "name": "Close Scale Button",
+                "path": "Overlay Canvas/SafeArea/GameUi/PartyBuffDetailWindow/Close Scale Button",
+                "text": "",
+            },
+        )
+        == "close_modal"
+    )
+
+    sample = {
+        "schema_version": 1,
+        "screen_size": [1920, 1013],
+        "nodes": {
+            "Home": build_base_graph()["nodes"]["Home"],
+            "QuestTop": build_base_graph()["nodes"]["QuestTop"],
+            "Episode": {
+                "node_id": "Episode",
+                "screen_state": "EXERCISES",
+                "kind": "screen",
+                "nav_key": "GameUi/Episode",
+                "scene": "Home",
+                "signature_paths": [],
+                "buttons": [
+                    {
+                        "role": "",
+                        "name": "HomeButton",
+                        "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+                        "text": "Home",
+                        "x": 682,
+                        "y": 946,
+                        "canvas_order": 11,
+                    },
+                    {
+                        "role": "",
+                        "name": "QuestButton",
+                        "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                        "text": "Quest",
+                        "x": 1147,
+                        "y": 946,
+                        "canvas_order": 11,
+                    },
+                    {
+                        "role": "",
+                        "name": "BackButton",
+                        "path": "HeaderUi/LeftTop/Title/BackButton",
+                        "text": "",
+                        "x": 83,
+                        "y": 56,
+                        "canvas_order": 11,
+                    },
+                ],
+            },
+            "ChallengeEvent": {
+                "node_id": "ChallengeEvent",
+                "screen_state": "EXERCISES",
+                "kind": "screen",
+                "nav_key": "GameUi/ChallengeEvent",
+                "scene": "Home",
+                "signature_paths": [],
+                "buttons": [],
+            },
+            "Mission": {
+                "node_id": "Mission",
+                "screen_state": "EXTRACURRICULAR",
+                "kind": "screen",
+                "nav_key": "GameUi/Mission",
+                "scene": "Home",
+                "signature_paths": [],
+                "buttons": [],
+            },
+        },
+        "edges": [
+            {
+                "from": "ShopTopWindow",
+                "to": "ChallengeEvent",
+                "role": "closebutton",
+                "button_path": "Overlay Canvas/SafeArea/GameUi/ShopTopWindow/CloseButton",
+                "fallback_xy": [1800, 60],
+                "cost": 1,
+                "kind": "forward",
+            }
+        ],
+    }
+
+    normalized = merge_gameplay_subgraph(sample)
+    assert normalized["nodes"]["Episode"]["screen_state"] == "OUTSIDE_MAZE"
+    assert normalized["nodes"]["ChallengeEvent"]["screen_state"] == "OUTSIDE_MAZE"
+    assert normalized["nodes"]["Mission"]["screen_state"] == "OUTSIDE_MAZE"
+    assert any(
+        e["from"] == "Episode" and e["to"] == "Home" and e["kind"] == "tab"
+        for e in normalized["edges"]
+    )
+    assert any(
+        e["from"] == "Episode" and e["to"] == "QuestTop" and e["kind"] == "tab"
+        for e in normalized["edges"]
+    )
+    assert any(
+        e["from"] == "Episode" and e["to"] == "Home" and e["kind"] == "back"
+        for e in normalized["edges"]
+    )
+    assert any(
+        e["from"] == "ShopTopWindow"
+        and e["to"] == "ChallengeEvent"
+        and e["kind"] == "close_modal"
+        for e in normalized["edges"]
+    )
+
+
+def test_bridge_client_post_returns_none_on_network_error() -> None:
+    client = BridgeClient("http://127.0.0.1:1", timeout_sec=0.1)
+    assert client.click_button("HeaderUi/LeftTop/Title/BackButton") is None
+
+
+def test_bundled_ui_graph_map_invariants() -> None:
+    map_path = ROOT / "src" / "muvluv_assist" / "data" / "ui_graph_map.json"
+    data = json.loads(map_path.read_text(encoding="utf-8"))
+    assert "ShopTop" not in data["nodes"]
+    assert "ShopTopWindow" in data["nodes"]
+    for outer in (
+        "ChallengeEvent",
+        "CharacterTopWindow",
+        "ShopTopWindow",
+        "Mission",
+        "EventMission",
+        "Episode",
+        "Friend",
+        "Gacha",
+        "ItemList",
+        "MainQuest",
+    ):
+        assert data["nodes"][outer]["screen_state"] == "OUTSIDE_MAZE"
+
+    # Episode has exit edges and every non-barrier node can reach Home
+    assert any(e["from"] == "Episode" and e["to"] == "Home" for e in data["edges"])
+    radj: dict[str, list[str]] = {}
+    for edge in data["edges"]:
+        radj.setdefault(edge["to"], []).append(edge["from"])
+    reachable_to_home = {"Home"}
+    q = deque(["Home"])
+    while q:
+        cur = q.popleft()
+        for prev in radj.get(cur, ()):
+            if prev not in reachable_to_home:
+                reachable_to_home.add(prev)
+                q.append(prev)
+    for node_id in data["nodes"]:
+        if node_id not in ACTIVE_RUN_BARRIER_NODES:
+            assert node_id in reachable_to_home, f"{node_id} cannot reach Home"
+
