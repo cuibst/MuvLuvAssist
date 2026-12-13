@@ -186,7 +186,7 @@ class NavigationGraph:
                     role=str(raw.get("role") or ""),
                     button_path=str(raw.get("button_path") or ""),
                     fallback_xy=_parse_fallback_xy(raw.get("fallback_xy")),
-                    cost=int(raw.get("cost", 1)),
+                    cost=1 if raw.get("cost") is None else int(raw.get("cost")),
                     kind=str(raw.get("kind") or "forward"),
                 )
             )
@@ -399,14 +399,16 @@ class NavigationGraph:
                 )
             if ocr_obs.node_id is not None:
                 node_id = ocr_obs.node_id
-            if screen_state is None and ocr_obs.state != ScreenState.UNKNOWN:
+            if (
+                screen_state is None or screen_state == ScreenState.UNKNOWN
+            ) and ocr_obs.state != ScreenState.UNKNOWN:
                 screen_state = ocr_obs.state
 
         if node_id is not None and (screen_state is None or screen_state == ScreenState.UNKNOWN):
             if node_id in self.nodes:
                 screen_state = _parse_screen_state(self.nodes[node_id].screen_state)
 
-        if screen_state is None:
+        if screen_state is None or (screen_state == ScreenState.UNKNOWN and ocr_obs is not None):
             screen_state = ocr_obs.state if ocr_obs is not None else ScreenState.UNKNOWN
 
         return ResolvedLocation(

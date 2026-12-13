@@ -262,6 +262,14 @@ def test_resolve_location_falls_back_when_nav_is_null() -> None:
     assert ocr_loc.node_id == "SchoolTacticalExercise"
     assert ocr_loc.screen_state == ScreenState.EXERCISES
 
+    # 4b. ui_match with UNKNOWN state still falls back to valid ocr_obs.state.
+    unknown_ui_loc = graph.resolve_location(
+        None,
+        ocr_obs=ScreenObservation(state=ScreenState.COMBAT),
+        ui_match=UiNodeMatch(state=ScreenState.UNKNOWN, node_id=None),
+    )
+    assert unknown_ui_loc.screen_state == ScreenState.COMBAT
+
     # 5. Transition via nav.in_transition=True.
     trans_loc = graph.resolve_location(
         {
@@ -309,6 +317,25 @@ def test_screen_navigator_blocks_active_run_barriers_without_clicking(tmp_path: 
         combat_loc = ResolvedLocation(node_id="Combat", screen_state=ScreenState.COMBAT)
         arrived = nav.step_toward("Combat", combat_loc, hwnd=101, client_size=CANONICAL_SIZE)
         assert arrived.status == NavStatus.ARRIVED
+
+        # Unresolved node_id=None with active-run ScreenState is ALWAYS blocked,
+        # even when targets includes a barrier node.
+        unresolved_combat = ResolvedLocation(
+            node_id=None,
+            screen_state=ScreenState.COMBAT,
+            ui_match=UiNodeMatch(
+                state=ScreenState.COMBAT,
+                node_id=None,
+                buttons={"home_tab": (682, 946), "back": (70, 50)},
+            ),
+        )
+        blocked_even_with_barrier_target = nav.step_toward(
+            {"Combat", "Home"},
+            unresolved_combat,
+            hwnd=101,
+            client_size=CANONICAL_SIZE,
+        )
+        assert blocked_even_with_barrier_target.status == NavStatus.BLOCKED_IN_ACTIVE_RUN
         assert spy.button_clicks == []
         assert spy.client_clicks == []
     finally:
@@ -514,5 +541,17 @@ def test_screen_navigator_reports_stuck_after_repeated_edge_failures(tmp_path: P
         unmapped_loc = ResolvedLocation(node_id=None, screen_state=ScreenState.UNKNOWN)
         unreach_res = nav.step_toward("SchoolTacticalExercise", unmapped_loc, hwnd=101, client_size=CANONICAL_SIZE)
         assert unreach_res.status == NavStatus.UNREACHABLE
+
+        # Transient click failure (e.g. cooldown) returns WAIT instead of STEPPED.
+        class _FalseClickInput:
+            def click_button(self, *_args: Any, **_kwargs: Any) -> bool:
+                return False
+
+            def click_client(self, *_args: Any, **_kwargs: Any) -> bool:
+                return False
+
+        wait_nav = ScreenNavigator(graph, _FalseClickInput(), logger)
+        wait_step = wait_nav.step_toward("SchoolTacticalExercise", stuck_loc, hwnd=101, client_size=CANONICAL_SIZE)
+        assert wait_step.status == NavStatus.WAIT
     finally:
         logger.close()

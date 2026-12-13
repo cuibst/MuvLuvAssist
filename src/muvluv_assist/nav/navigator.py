@@ -9,7 +9,6 @@ from typing import Any
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.states import ScreenState
 from muvluv_assist.nav.graph import (
-    ACTIVE_RUN_BARRIER_NODES,
     NavEdge,
     NavigationGraph,
     ResolvedLocation,
@@ -187,9 +186,7 @@ class ScreenNavigator:
 
         # 3. Active-run safety barrier: never click or unwind out of mid-run gameplay.
         if self.graph.is_active_run_barrier(location.node_id) or (
-            location.node_id is None
-            and location.screen_state in _ACTIVE_RUN_BARRIER_STATES
-            and not (targets & ACTIVE_RUN_BARRIER_NODES)
+            location.node_id is None and location.screen_state in _ACTIVE_RUN_BARRIER_STATES
         ):
             self.logger.debug(
                 f"Nav blocked in active run node={location.node_id!r} state={location.screen_state.value}"
@@ -217,7 +214,13 @@ class ScreenNavigator:
                         edge=None,
                         node_id=location.node_id,
                     )
-                self._click(btn_path, target_pt, hwnd, client_size)
+                if not self._click(btn_path, target_pt, hwnd, client_size):
+                    return NavStepResult(
+                        status=NavStatus.WAIT,
+                        action=f"click_wait_modal:{close_role}",
+                        edge=None,
+                        node_id=location.node_id,
+                    )
                 self.logger.debug(
                     f"Nav unwinding modal node={location.node_id!r} role={close_role!r} pt={target_pt}"
                 )
@@ -254,7 +257,13 @@ class ScreenNavigator:
                     edge=edge,
                     node_id=location.node_id,
                 )
-            self._click(btn_path, target_pt, hwnd, client_size)
+            if not self._click(btn_path, target_pt, hwnd, client_size):
+                return NavStepResult(
+                    status=NavStatus.WAIT,
+                    action=f"click_wait:{edge.src}->{edge.dst}:{edge.role}",
+                    edge=edge,
+                    node_id=location.node_id,
+                )
             self.logger.debug(
                 f"Nav step {edge.src} -> {edge.dst} via {edge.role!r} pt={target_pt}"
             )
@@ -281,7 +290,13 @@ class ScreenNavigator:
                             edge=None,
                             node_id=location.node_id,
                         )
-                    self._click(btn_path, target_pt, hwnd, client_size)
+                    if not self._click(btn_path, target_pt, hwnd, client_size):
+                        return NavStepResult(
+                            status=NavStatus.WAIT,
+                            action=f"click_wait_unwind:{role}",
+                            edge=None,
+                            node_id=location.node_id,
+                        )
                     self.logger.debug(
                         f"Nav fallback unwind node={location.node_id!r} role={role!r} pt={target_pt}"
                     )
