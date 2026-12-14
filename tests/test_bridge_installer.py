@@ -218,3 +218,117 @@ def test_uninstall_bridge_plugin_only_and_with_bepinex(tmp_path: Path):
     assert not (game_dir / "winhttp.dll").exists()
     assert not (game_dir / "doorstop_config.ini").exists()
     assert not (game_dir / "BepInEx").exists()
+
+
+def test_install_bridge_plugin_restart_if_running_full_lifecycle(tmp_path: Path, monkeypatch):
+    import zipfile
+
+    game_dir = tmp_path / "game"
+    exe_path = _touch(game_dir / GAME_EXE_NAME, b"game-exe")
+    src_dll = _touch(tmp_path / "build" / BRIDGE_DLL_NAME, b"bridge-v3-payload")
+    bep_zip = tmp_path / "BepInEx-Unity.IL2CPP-win-x64.zip"
+    with zipfile.ZipFile(bep_zip, "w") as zf:
+        zf.writestr("winhttp.dll", b"doorstop")
+        zf.writestr("BepInEx/core/BepInEx.Core.dll", b"core")
+
+    events: list[tuple[str, object]] = []
+    monkeypatch.setattr(bridge_installer, "find_game_pids", lambda _name=GAME_EXE_NAME: [1234])
+
+    def fake_terminate(process_name=GAME_EXE_NAME, timeout_sec=8.0):
+        events.append(("terminate", process_name))
+        return True, 1, "Terminated 1 process"
+
+    def fake_launch(path: Path) -> bool:
+        events.append(("launch", path))
+        return True
+
+    monkeypatch.setattr(bridge_installer, "terminate_game_processes", fake_terminate)
+    monkeypatch.setattr(bridge_installer, "launch_game_process", fake_launch)
+
+    res = bridge_installer.install_bridge_plugin(
+        game_dir,
+        source_dll=src_dll,
+        auto_install_bepinex=True,
+        bepinex_zip=bep_zip,
+        restart_if_running=True,
+    )
+    dest_dll = game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME
+    assert res.ok is True
+    assert res.dest_path == dest_dll
+    assert dest_dll.read_bytes() == b"bridge-v3-payload"
+    assert "relaunched" in res.message.lower()
+    assert events == [("terminate", GAME_EXE_NAME), ("launch", exe_path)]
+
+
+def test_install_bridge_plugin_restart_safety_guards(tmp_path: Path, monkeypatch):
+    src_dll = _touch(tmp_path / "build" / BRIDGE_DLL_NAME, b"bridge-v3")
+    calls: list[str] = []
+
+    monkeypatch.setattr(bridge_installer, "find_game_pids", lambda _name=GAME_EXE_NAME: [555])
+    monkeypatch.setattr(
+        bridge_installer,
+        "terminate_game_processes",
+        lambda *_a, **_kw: calls.append("terminate") or (True, 1, "ok"),
+    )
+    monkeypatch.setattr(
+        bridge_installer,
+        "launch_game_process",
+        lambda *_a, **_kw: calls.append("launch") or True,
+    )
+
+    # 1. Invalid game_dir must NEVER kill the game
+    res_bad_dir = bridge_installer.install_bridge_plugin(
+        tmp_path / "missing_dir", source_dll=src_dll, restart_if_running=True
+    )
+    assert res_bad_dir.ok is False
+    assert calls == []
+
+    # 2. Missing source_dll must NEVER kill the game
+    game_dir = tmp_path / "game"
+    _touch(game_dir / GAME_EXE_NAME)
+    (game_dir / "BepInEx").mkdir(parents=True)
+    _touch(game_dir / "winhttp.dll")
+    res_missing_src = bridge_installer.install_bridge_plugin(
+        game_dir, source_dll=tmp_path / "missing.dll", restart_if_running=True
+    )
+    assert res_missing_src.ok is False
+    assert calls == []
+
+    # 3. Game NOT running -> installs & verifies without killing or launching
+    monkeypatch.setattr(bridge_installer, "find_game_pids", lambda _name=GAME_EXE_NAME: [])
+    res_not_running = bridge_installer.install_bridge_plugin(
+        game_dir, source_dll=src_dll, restart_if_running=True
+    )
+    assert res_not_running.ok is True
+    assert calls == []
+
+    # 4. Termination fails -> returns ok=False without copying or launching
+    (game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME).unlink()
+    monkeypatch.setattr(bridge_installer, "find_game_pids", lambda _name=GAME_EXE_NAME: [777])
+    monkeypatch.setattr(
+        bridge_installer,
+        "terminate_game_processes",
+        lambda *_a, **_kw: (False, 1, "Timed out waiting for exit"),
+    )
+    res_term_fail = bridge_installer.install_bridge_plugin(
+        game_dir, source_dll=src_dll, restart_if_running=True
+    )
+    assert res_term_fail.ok is False
+    assert "timed out" in res_term_fail.message.lower()
+    assert not (game_dir / "BepInEx" / "plugins" / BRIDGE_DLL_NAME).exists()
+    assert calls == []
+
+    # 5. SHA-256 verification fails -> returns ok=False without relaunching
+    monkeypatch.setattr(
+        bridge_installer,
+        "terminate_game_processes",
+        lambda *_a, **_kw: calls.append("terminate") or (True, 1, "ok"),
+    )
+    monkeypatch.setattr(bridge_installer, "_files_match_sha256", lambda _s, _d: False)
+    res_sha_fail = bridge_installer.install_bridge_plugin(
+        game_dir, source_dll=src_dll, restart_if_running=True
+    )
+    assert res_sha_fail.ok is False
+    assert "sha-256" in res_sha_fail.message.lower()
+    assert calls == ["terminate"]  # launch was NOT called
+

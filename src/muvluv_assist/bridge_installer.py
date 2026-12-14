@@ -5,11 +5,14 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -101,75 +104,179 @@ def find_bundled_bridge_dll(search_roots: list[Path] | None = None) -> Path | No
     return None
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _win32_kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def find_game_pids(process_name: str = GAME_EXE_NAME) -> list[int]:
+    """Return PIDs for all running processes matching ``process_name``."""
+    if os.name != "nt":
+        return []
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    pids: list[int] = []
+    try:
+        kernel32 = _win32_kernel32()
+        snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snapshot or snapshot == INVALID_HANDLE_VALUE:
+            return []
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            has_entry = bool(kernel32.Process32FirstW(snapshot, ctypes.byref(entry)))
+            target = process_name.lower()
+            while has_entry:
+                if entry.szExeFile.lower() == target and entry.th32ProcessID > 0:
+                    pids.append(int(entry.th32ProcessID))
+                has_entry = bool(kernel32.Process32NextW(snapshot, ctypes.byref(entry)))
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except Exception:
+        return []
+    return pids
+
+
+def terminate_game_processes(
+    process_name: str = GAME_EXE_NAME,
+    timeout_sec: float = 8.0,
+) -> tuple[bool, int, str]:
+    """Terminate all running ``process_name`` processes and wait for DLL handles to release."""
+    initial_pids = find_game_pids(process_name)
+    if not initial_pids:
+        return True, 0, f"{process_name} is not running."
+    if os.name != "nt":
+        return False, len(initial_pids), "Process termination is only supported on Windows."
+
+    PROCESS_TERMINATE = 0x0001
+    SYNCHRONIZE = 0x00100000
+    try:
+        kernel32 = _win32_kernel32()
+        for pid in initial_pids:
+            proc = kernel32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, pid)
+            if proc:
+                try:
+                    kernel32.TerminateProcess(proc, 1)
+                    kernel32.WaitForSingleObject(proc, min(2000, max(200, int(timeout_sec * 1000))))
+                finally:
+                    kernel32.CloseHandle(proc)
+    except Exception as exc:
+        return False, len(initial_pids), f"Failed to terminate {process_name}: {exc}"
+
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+    while time.monotonic() < deadline:
+        remaining = find_game_pids(process_name)
+        if not remaining:
+            time.sleep(0.25)
+            return True, len(initial_pids), f"Closed {len(initial_pids)} {process_name} process(es)."
+        time.sleep(0.1)
+
+    remaining = find_game_pids(process_name)
+    if not remaining:
+        time.sleep(0.25)
+        return True, len(initial_pids), f"Closed {len(initial_pids)} {process_name} process(es)."
+    return (
+        False,
+        len(initial_pids),
+        f"Timed out waiting for {process_name} to exit (remaining PIDs: {remaining}).",
+    )
+
+
+def launch_game_process(exe_path: Path) -> bool:
+    """Launch the game executable detached with no console window."""
+    target = Path(exe_path)
+    if not target.is_file():
+        return False
+    creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+    )
+    try:
+        subprocess.Popen(
+            [str(target)],
+            cwd=str(target.parent),
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return True
+    except OSError:
+        return False
+
+
+def _files_match_sha256(src: Path, dst: Path) -> bool:
+    """Return True if ``dst`` exists and matches ``src`` byte-for-byte via SHA-256."""
+    if not src.is_file() or not dst.is_file():
+        return False
+    try:
+        h_src = hashlib.sha256()
+        h_dst = hashlib.sha256()
+        with src.open("rb") as f_src:
+            while chunk := f_src.read(65536):
+                h_src.update(chunk)
+        with dst.open("rb") as f_dst:
+            while chunk := f_dst.read(65536):
+                h_dst.update(chunk)
+        return h_src.digest() == h_dst.digest()
+    except OSError:
+        return False
+
+
 def _detect_running_game_dir() -> Path | None:
     """Return the parent directory of a running ``muv_luv_girlsgardenx_cl.exe`` process."""
     if os.name != "nt":
         return None
 
-    TH32CS_SNAPPROCESS = 0x00000002
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-    MAX_PATH = 260
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", wintypes.LONG),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * MAX_PATH),
-        ]
-
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-        kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-        kernel32.Process32NextW.restype = wintypes.BOOL
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-        if not snapshot or snapshot == INVALID_HANDLE_VALUE:
-            return None
-
-        try:
-            entry = PROCESSENTRY32W()
-            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-            has_entry = bool(kernel32.Process32FirstW(snapshot, ctypes.byref(entry)))
-            target = GAME_EXE_NAME.lower()
-            while has_entry:
-                if entry.szExeFile.lower() == target:
-                    proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID)
-                    if proc:
-                        try:
-                            buf_len = wintypes.DWORD(32768)
-                            buf = ctypes.create_unicode_buffer(buf_len.value)
-                            if kernel32.QueryFullProcessImageNameW(proc, 0, buf, ctypes.byref(buf_len)):
-                                exe_path = Path(buf.value)
-                                if exe_path.parent.is_dir():
-                                    return exe_path.parent
-                        finally:
-                            kernel32.CloseHandle(proc)
-                has_entry = bool(kernel32.Process32NextW(snapshot, ctypes.byref(entry)))
-        finally:
-            kernel32.CloseHandle(snapshot)
+        kernel32 = _win32_kernel32()
+        for pid in find_game_pids(GAME_EXE_NAME):
+            proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if proc:
+                try:
+                    buf_len = wintypes.DWORD(32768)
+                    buf = ctypes.create_unicode_buffer(buf_len.value)
+                    if kernel32.QueryFullProcessImageNameW(proc, 0, buf, ctypes.byref(buf_len)):
+                        exe_path = Path(buf.value)
+                        if exe_path.parent.is_dir():
+                            return exe_path.parent
+                finally:
+                    kernel32.CloseHandle(proc)
     except Exception:
         return None
     return None
@@ -356,6 +463,7 @@ def install_bridge_plugin(
     *,
     auto_install_bepinex: bool = False,
     bepinex_zip: Path | None = None,
+    restart_if_running: bool = False,
 ) -> InstallResult:
     """Install or update ``MuvLuvBridge.dll`` into ``<game_dir>/BepInEx/plugins``."""
     game_path = Path(game_dir)
@@ -379,6 +487,16 @@ def install_bridge_plugin(
             dest_path=None,
         )
 
+    was_running = bool(find_game_pids(GAME_EXE_NAME)) if restart_if_running else False
+    if restart_if_running and was_running:
+        term_ok, _killed_count, term_msg = terminate_game_processes(GAME_EXE_NAME)
+        if not term_ok:
+            return InstallResult(
+                ok=False,
+                message=term_msg,
+                dest_path=None,
+            )
+
     bepinex_installed_now = False
     if not status.bepinex_installed:
         if auto_install_bepinex:
@@ -398,15 +516,52 @@ def install_bridge_plugin(
             )
 
     dest_path = status.plugins_dir / BRIDGE_DLL_NAME
-    try:
-        status.plugins_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(resolved_dll, dest_path)
-    except OSError as exc:
+    last_exc: OSError | None = None
+    for attempt in range(5):
+        try:
+            status.plugins_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(resolved_dll, dest_path)
+            last_exc = None
+            break
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt < 4:
+                time.sleep(0.2)
+        except OSError as exc:
+            last_exc = exc
+            break
+
+    if last_exc is not None:
         return InstallResult(
             ok=False,
-            message=f"Failed to copy {BRIDGE_DLL_NAME} to {dest_path}: {exc}",
+            message=f"Failed to copy {BRIDGE_DLL_NAME} to {dest_path}: {last_exc}",
             dest_path=None,
         )
+
+    if not _files_match_sha256(resolved_dll, dest_path):
+        return InstallResult(
+            ok=False,
+            message=f"SHA-256 verification failed after copying {BRIDGE_DLL_NAME} to {dest_path}.",
+            dest_path=None,
+        )
+
+    if restart_if_running and was_running:
+        exe_path = game_path / GAME_EXE_NAME
+        if exe_path.is_file():
+            if launch_game_process(exe_path):
+                return InstallResult(
+                    ok=True,
+                    message=f"Closed game, verified {BRIDGE_DLL_NAME} replacement, and relaunched Muv-Luv Girls Garden X.",
+                    dest_path=dest_path,
+                )
+            return InstallResult(
+                ok=True,
+                message=(
+                    f"Closed game and verified {BRIDGE_DLL_NAME} replacement at {dest_path}, "
+                    f"but could not relaunch {GAME_EXE_NAME}."
+                ),
+                dest_path=dest_path,
+            )
 
     prefix = f"Installed BepInEx 6 ({BEPINEX_IL2CPP_VERSION}) and " if bepinex_installed_now else "Installed "
     return InstallResult(
