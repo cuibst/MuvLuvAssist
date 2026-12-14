@@ -487,6 +487,16 @@ def install_bridge_plugin(
             dest_path=None,
         )
 
+    if not status.bepinex_installed and not auto_install_bepinex:
+        return InstallResult(
+            ok=False,
+            message=(
+                f"BepInEx 6 (Unity.IL2CPP x64) was not detected in {game_path}. "
+                "Please install BepInEx 6 (Unity.IL2CPP x64) into the game folder first, then try again."
+            ),
+            dest_path=None,
+        )
+
     was_running = bool(find_game_pids(GAME_EXE_NAME)) if restart_if_running else False
     if restart_if_running and was_running:
         term_ok, _killed_count, term_msg = terminate_game_processes(GAME_EXE_NAME)
@@ -499,21 +509,11 @@ def install_bridge_plugin(
 
     bepinex_installed_now = False
     if not status.bepinex_installed:
-        if auto_install_bepinex:
-            bep_res = install_bepinex(game_path, archive_path=bepinex_zip)
-            if not bep_res.ok:
-                return bep_res
-            bepinex_installed_now = True
-            status = inspect_bepinex_status(game_path)
-        else:
-            return InstallResult(
-                ok=False,
-                message=(
-                    f"BepInEx 6 (Unity.IL2CPP x64) was not detected in {game_path}. "
-                    "Please install BepInEx 6 (Unity.IL2CPP x64) into the game folder first, then try again."
-                ),
-                dest_path=None,
-            )
+        bep_res = install_bepinex(game_path, archive_path=bepinex_zip)
+        if not bep_res.ok:
+            return bep_res
+        bepinex_installed_now = True
+        status = inspect_bepinex_status(game_path)
 
     dest_path = status.plugins_dir / BRIDGE_DLL_NAME
     last_exc: OSError | None = None

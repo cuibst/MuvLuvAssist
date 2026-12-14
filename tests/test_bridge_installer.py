@@ -294,6 +294,15 @@ def test_install_bridge_plugin_restart_safety_guards(tmp_path: Path, monkeypatch
     assert res_missing_src.ok is False
     assert calls == []
 
+    # 2b. Missing BepInEx with auto_install_bepinex=False must NEVER kill the game
+    no_bep_dir = tmp_path / "game_no_bep"
+    _touch(no_bep_dir / GAME_EXE_NAME)
+    res_no_bep = bridge_installer.install_bridge_plugin(
+        no_bep_dir, source_dll=src_dll, auto_install_bepinex=False, restart_if_running=True
+    )
+    assert res_no_bep.ok is False
+    assert calls == []
+
     # 3. Game NOT running -> installs & verifies without killing or launching
     monkeypatch.setattr(bridge_installer, "find_game_pids", lambda _name=GAME_EXE_NAME: [])
     res_not_running = bridge_installer.install_bridge_plugin(
