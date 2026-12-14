@@ -708,6 +708,38 @@ public class BridgeBehaviour : MonoBehaviour
             {
                 Button matched = null;
                 Button substringMatch = null;
+                bool hasCoords = fallbackX > 0 && fallbackY > 0;
+                long bestDistSq = long.MaxValue;
+                long bestSubDistSq = long.MaxValue;
+                int screenH = hasCoords ? Screen.height : 0;
+                var corners = hasCoords ? new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4) : null;
+
+                long GetDistSq(Button candidate)
+                {
+                    if (!hasCoords)
+                        return 0;
+                    try
+                    {
+                        var rt = candidate.GetComponent<RectTransform>();
+                        if (rt == null)
+                            return long.MaxValue - 1;
+                        var canvas = candidate.GetComponentInParent<Canvas>();
+                        Camera cam = null;
+                        if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                            cam = canvas.worldCamera;
+                        rt.GetWorldCorners(corners);
+                        Vector3 mid = (corners[0] + corners[2]) * 0.5f;
+                        Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
+                        long dx = Mathf.RoundToInt(sp.x) - fallbackX;
+                        long dy = (screenH - Mathf.RoundToInt(sp.y)) - fallbackY;
+                        return dx * dx + dy * dy;
+                    }
+                    catch
+                    {
+                        return long.MaxValue - 1;
+                    }
+                }
+
                 for (int i = 0; i < btns.Length; i++)
                 {
                     var btn = btns[i];
@@ -722,19 +754,52 @@ public class BridgeBehaviour : MonoBehaviour
 
                     if (!hasText)
                     {
-                        matched = btn;
-                        break;
+                        if (!hasCoords)
+                        {
+                            matched = btn;
+                            break;
+                        }
+                        long dSq = GetDistSq(btn);
+                        if (matched == null || dSq < bestDistSq)
+                        {
+                            matched = btn;
+                            bestDistSq = dSq;
+                        }
+                        continue;
                     }
 
                     string btnText = (ExtractButtonText(btn.gameObject) ?? "").Trim();
                     if (string.Equals(btnText, wantedText, StringComparison.OrdinalIgnoreCase))
                     {
-                        matched = btn;
-                        break;
+                        if (!hasCoords)
+                        {
+                            matched = btn;
+                            break;
+                        }
+                        long dSq = GetDistSq(btn);
+                        if (matched == null || dSq < bestDistSq)
+                        {
+                            matched = btn;
+                            bestDistSq = dSq;
+                        }
+                        continue;
                     }
-                    if (substringMatch == null && btnText.IndexOf(wantedText, StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (btnText.IndexOf(wantedText, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        substringMatch = btn;
+                        if (!hasCoords)
+                        {
+                            if (substringMatch == null)
+                                substringMatch = btn;
+                        }
+                        else
+                        {
+                            long dSq = GetDistSq(btn);
+                            if (substringMatch == null || dSq < bestSubDistSq)
+                            {
+                                substringMatch = btn;
+                                bestSubDistSq = dSq;
+                            }
+                        }
                     }
                 }
 
