@@ -45,6 +45,7 @@ public class Plugin : BasePlugin
     internal static PropertyInfo TuneUpOreProp = null;
     internal static PropertyInfo TuneUpCategoryProp = null;
     internal static PropertyInfo TuneUpMagnificationProp = null;
+    internal static PropertyInfo TuneUpLimitIncreasedProp = null;
     internal static volatile string LastBattleOutcome = null;
     internal static volatile string LastBattleType = null;
     internal static volatile object LiveBattleController = null;
@@ -258,6 +259,7 @@ public class Plugin : BasePlugin
         TuneUpOreProp = tuType.GetProperty("OreAmount", flags);
         TuneUpCategoryProp = tuType.GetProperty("Category", flags);
         TuneUpMagnificationProp = tuType.GetProperty("Magnification", flags);
+        TuneUpLimitIncreasedProp = tuType.GetProperty("LimitWasIncreased", flags);
 
         try
         {
@@ -1283,6 +1285,7 @@ public class BridgeBehaviour : MonoBehaviour
         var routeOptions = new List<object>();
         object eventDecision = null;
         var shopOptions = new List<object>();
+        var itemSelectionOptions = new List<object>();
         object tuneupPhase = null;
         object tuneupStore = null;
         var tuneupLevels = new Dictionary<long, int>();
@@ -1357,6 +1360,63 @@ public class BridgeBehaviour : MonoBehaviour
                                 area = ml.LevelNumber;
                         }
                     }
+
+                    int? tuOre = null;
+                    try
+                    {
+                        var tuCtrl = Plugin.LiveTuneUpController;
+                        if (tuCtrl != null && string.Equals(mazePhase, "TuneUp", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var oreRx = Plugin.TuneUpOreProp?.GetValue(tuCtrl);
+                            if (oreRx != null)
+                            {
+                                var oreVal = oreRx.GetType().GetProperty("Value")?.GetValue(oreRx);
+                                if (oreVal != null)
+                                    tuOre = Convert.ToInt32(oreVal);
+                            }
+
+                            string tuCat = null;
+                            var catRx = Plugin.TuneUpCategoryProp?.GetValue(tuCtrl);
+                            if (catRx != null)
+                                tuCat = catRx.GetType().GetProperty("Value")?.GetValue(catRx)?.ToString();
+
+                            string tuMag = null;
+                            var magRx = Plugin.TuneUpMagnificationProp?.GetValue(tuCtrl);
+                            if (magRx != null)
+                                tuMag = magRx.GetType().GetProperty("Value")?.GetValue(magRx)?.ToString();
+
+                            bool? tuLimitIncreased = null;
+                            var limRx = Plugin.TuneUpLimitIncreasedProp?.GetValue(tuCtrl);
+                            if (limRx != null)
+                            {
+                                var limValProp = limRx.GetType().GetProperty("Value");
+                                if (limValProp != null)
+                                {
+                                    var limVal = limValProp.GetValue(limRx);
+                                    if (limVal != null)
+                                        tuLimitIncreased = Convert.ToBoolean(limVal);
+                                }
+                                else if (limRx is bool b)
+                                {
+                                    tuLimitIncreased = b;
+                                }
+                            }
+
+                            tuneupStore = new
+                            {
+                                active = true,
+                                ore = tuOre,
+                                category = tuCat,
+                                magnification = tuMag,
+                                limit_was_increased = tuLimitIncreased
+                            };
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.LogSource?.LogWarning("ReadStateJson.tuneupStore: " + ex.Message);
+                    }
+
                     if (st.PhaseData != null)
                     {
                         try
@@ -1406,7 +1466,7 @@ public class BridgeBehaviour : MonoBehaviour
                                 int? minOptCost = null;
                                 int affordableCount = 0;
                                 int optionsCount = tuPhase.Options != null ? tuPhase.Options.Length : 0;
-                                int curOre = ore ?? 0;
+                                int curOre = tuOre ?? ore ?? 0;
                                 var optionEntries = new List<object>();
                                 if (tuPhase.Options != null)
                                 {
@@ -1546,12 +1606,64 @@ public class BridgeBehaviour : MonoBehaviour
                                 {
                                     var opt = routePhase.Options[i];
                                     if (opt == null) continue;
+                                    var rewards = new List<object>();
+                                    try
+                                    {
+                                        if (opt.Rewards != null)
+                                        {
+                                            for (int j = 0; j < opt.Rewards.Length; j++)
+                                            {
+                                                var rw = opt.Rewards[j];
+                                                if (rw == null) continue;
+                                                string rwName = "";
+                                                try
+                                                {
+                                                    if (db != null && db.MazeRelicsMaster != null && db.MazeRelicsMaster.Contains(rw.RelicMasterId))
+                                                    {
+                                                        var relicMaster = db.MazeRelicsMaster[rw.RelicMasterId];
+                                                        var names = relicMaster?.Names;
+                                                        if (names != null)
+                                                        {
+                                                            if (names.ContainsKey(rw.Rarity))
+                                                                rwName = names[rw.Rarity] ?? "";
+                                                            else if (names.ContainsKey(relicMaster.Rarity))
+                                                                rwName = names[relicMaster.Rarity] ?? "";
+                                                        }
+                                                    }
+                                                }
+                                                catch { }
+                                                rewards.Add(new
+                                                {
+                                                    relic_master_id = rw.RelicMasterId,
+                                                    name = rwName,
+                                                    rarity = rw.Rarity.ToString()
+                                                });
+                                            }
+                                        }
+                                    }
+                                    catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.routePhase.rewards: " + ex.Message); }
+
+                                    var relicOptions = new List<string>();
+                                    try
+                                    {
+                                        if (opt.RelicOptions != null)
+                                        {
+                                            for (int j = 0; j < opt.RelicOptions.Length; j++)
+                                            {
+                                                relicOptions.Add(opt.RelicOptions[j].ToString());
+                                            }
+                                        }
+                                    }
+                                    catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.routePhase.relic_options: " + ex.Message); }
+
                                     routeOptions.Add(new
                                     {
                                         option_id = opt.OptionId,
                                         type = opt.Type.ToString(),
                                         description = opt.Description ?? "",
-                                        ore_amount = TryGetNullableInt(() => opt.OreAmount, out int rOre) ? rOre : (int?)null
+                                        ore_amount = TryGetNullableInt(() => opt.OreAmount, out int rOre) ? rOre : (int?)null,
+                                        rewards,
+                                        relic_options = relicOptions
                                     });
                                 }
                             }
@@ -1611,6 +1723,29 @@ public class BridgeBehaviour : MonoBehaviour
                             }
                         }
                         catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.shopPhase: " + ex.Message); }
+
+                        try
+                        {
+                            var itemSelPhase = st.PhaseData.TryCast<Assets.Api.Client.ItemSelectionPhaseData>();
+                            if (itemSelPhase != null && itemSelPhase.Options != null)
+                            {
+                                for (int i = 0; i < itemSelPhase.Options.Length; i++)
+                                {
+                                    var io = itemSelPhase.Options[i];
+                                    if (io == null) continue;
+                                    itemSelectionOptions.Add(new
+                                    {
+                                        option_id = io.OptionId,
+                                        name = io.Name ?? "",
+                                        asset_id = io.AssetId ?? "",
+                                        description = io.Description ?? "",
+                                        rarity = io.Rarity.ToString(),
+                                        rarity_rank = (int)io.Rarity
+                                    });
+                                }
+                            }
+                        }
+                        catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.itemSelectionPhase: " + ex.Message); }
                     }
                 }
             }
@@ -1618,44 +1753,6 @@ public class BridgeBehaviour : MonoBehaviour
         catch (Exception ex)
         {
             Plugin.LogSource?.LogError("ReadStateJson.maze failed: " + ex.Message);
-        }
-
-        try
-        {
-            var tuCtrl = Plugin.LiveTuneUpController;
-            if (tuCtrl != null && string.Equals(mazePhase, "TuneUp", StringComparison.OrdinalIgnoreCase))
-            {
-                int? tuOre = null;
-                var oreRx = Plugin.TuneUpOreProp?.GetValue(tuCtrl);
-                if (oreRx != null)
-                {
-                    var oreVal = oreRx.GetType().GetProperty("Value")?.GetValue(oreRx);
-                    if (oreVal != null)
-                        tuOre = Convert.ToInt32(oreVal);
-                }
-
-                string tuCat = null;
-                var catRx = Plugin.TuneUpCategoryProp?.GetValue(tuCtrl);
-                if (catRx != null)
-                    tuCat = catRx.GetType().GetProperty("Value")?.GetValue(catRx)?.ToString();
-
-                string tuMag = null;
-                var magRx = Plugin.TuneUpMagnificationProp?.GetValue(tuCtrl);
-                if (magRx != null)
-                    tuMag = magRx.GetType().GetProperty("Value")?.GetValue(magRx)?.ToString();
-
-                tuneupStore = new
-                {
-                    active = true,
-                    ore = tuOre,
-                    category = tuCat,
-                    magnification = tuMag
-                };
-            }
-        }
-        catch (Exception ex)
-        {
-            Plugin.LogSource?.LogWarning("ReadStateJson.tuneupStore: " + ex.Message);
         }
 
         try
@@ -2251,6 +2348,7 @@ public class BridgeBehaviour : MonoBehaviour
                 route_options = routeOptions,
                 event_decision = eventDecision,
                 shop_options = shopOptions,
+                item_selection = itemSelectionOptions,
                 tuneup_levels = tuneupLevels,
                 tuneup_phase = tuneupPhase,
                 tuneup_store = tuneupStore,
