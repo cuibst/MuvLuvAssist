@@ -973,6 +973,37 @@ public class BridgeBehaviour : MonoBehaviour
         return false;
     }
 
+    private static bool TryGetNullableDateTimeOffset(
+        Func<Il2CppSystem.Nullable<Il2CppSystem.DateTimeOffset>> getter,
+        out DateTimeOffset value)
+    {
+        value = default;
+        try
+        {
+            var n = getter();
+            if (n == null || n.Pointer == IntPtr.Zero)
+                return false;
+            Il2CppSystem.DateTimeOffset rawDto;
+            if (IsBoxedNonNullable(n.Pointer, out _))
+            {
+                rawDto = n.Unbox<Il2CppSystem.DateTimeOffset>();
+            }
+            else if (n.HasValue)
+            {
+                rawDto = n.Value;
+            }
+            else
+            {
+                return false;
+            }
+            string iso = SafeIsoDate(rawDto);
+            if (iso != null && DateTimeOffset.TryParse(iso, out value))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
     private static string SafeIsoDate(Il2CppSystem.DateTimeOffset dto)
     {
         try
@@ -1645,9 +1676,9 @@ public class BridgeBehaviour : MonoBehaviour
             Plugin.LogSource?.LogError("ReadStateJson.tuneup failed: " + ex.Message);
         }
 
+        var locByMasterId = new Dictionary<long, Assets.Api.Client.Location>();
         try
         {
-            var locByMasterId = new Dictionary<long, Assets.Api.Client.Location>();
             if (db != null && db.Locations != null && db.Locations.Items != null)
             {
                 var locs = db.Locations.Items;
@@ -1658,7 +1689,14 @@ public class BridgeBehaviour : MonoBehaviour
                         locByMasterId[loc.LocationMasterId] = loc;
                 }
             }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogWarning("ReadStateJson.locations failed: " + ex.Message);
+        }
 
+        try
+        {
             var simById = new Dictionary<long, Assets.Api.Client.Simulation>();
             if (db != null && db.Simulations != null && db.Simulations.Items != null)
             {
@@ -2016,6 +2054,182 @@ public class BridgeBehaviour : MonoBehaviour
             Plugin.LogSource?.LogError("ReadStateJson.exercises.stage_results failed: " + ex.Message);
         }
 
+        var mainQuestState = new Dictionary<string, object>();
+        try
+        {
+            if (db != null && db.LocationsMaster != null && db.LocationsMaster.Items != null)
+            {
+                var nodesByMasterId = new Dictionary<long, List<LocationNodeMaster>>();
+                var nodeById = new Dictionary<long, LocationNodeMaster>();
+                if (db.LocationNodesMaster != null && db.LocationNodesMaster.Items != null)
+                {
+                    var allNodes = db.LocationNodesMaster.Items;
+                    for (int i = 0; i < allNodes.Count; i++)
+                    {
+                        var node = allNodes[i];
+                        if (node == null)
+                            continue;
+                        nodeById[node.Id] = node;
+                        if (!nodesByMasterId.TryGetValue(node.LocationMasterId, out var list))
+                        {
+                            list = new List<LocationNodeMaster>();
+                            nodesByMasterId[node.LocationMasterId] = list;
+                        }
+                        list.Add(node);
+                    }
+                }
+
+                var normalMasters = new List<LocationMaster>();
+                var hardMasters = new List<LocationMaster>();
+                var allLms = db.LocationsMaster.Items;
+                for (int i = 0; i < allLms.Count; i++)
+                {
+                    var lm = allLms[i];
+                    if (lm == null)
+                        continue;
+                    if (lm.Type == LocationTypes.Normal)
+                        normalMasters.Add(lm);
+                    else if (lm.Type == LocationTypes.Hard)
+                        hardMasters.Add(lm);
+                }
+
+                static int CompareLm(LocationMaster a, LocationMaster b)
+                {
+                    int c = a.Order.CompareTo(b.Order);
+                    return c != 0 ? c : a.Id.CompareTo(b.Id);
+                }
+                normalMasters.Sort(CompareLm);
+                hardMasters.Sort(CompareLm);
+
+                var nowUtc = DateTimeOffset.UtcNow;
+
+                object BuildDifficultySummary(List<LocationMaster> masters)
+                {
+                    if (masters.Count == 0)
+                        return null;
+
+                    LocationMaster selectedLm = null;
+                    Assets.Api.Client.Location selectedLoc = null;
+                    List<LocationNodeMaster> selectedNodes = null;
+                    int selectedClearedSeq = 0;
+                    int selectedMaxSeq = 0;
+                    LocationNodeMaster selectedNextNode = null;
+
+                    for (int m = 0; m < masters.Count; m++)
+                    {
+                        var lm = masters[m];
+                        locByMasterId.TryGetValue(lm.Id, out var loc);
+                        int clearedSeq = loc != null ? loc.ClearedSequence : 0;
+                        nodesByMasterId.TryGetValue(lm.Id, out var nodes);
+                        int maxSeq = 0;
+                        LocationNodeMaster nextNode = null;
+
+                        if (nodes != null)
+                        {
+                            for (int j = 0; j < nodes.Count; j++)
+                            {
+                                var n = nodes[j];
+                                if (n.Sequence > maxSeq)
+                                    maxSeq = n.Sequence;
+                                if (n.Sequence > clearedSeq)
+                                {
+                                    if (nextNode == null
+                                        || n.Sequence < nextNode.Sequence
+                                        || (n.Sequence == nextNode.Sequence && n.Order < nextNode.Order)
+                                        || (n.Sequence == nextNode.Sequence && n.Order == nextNode.Order && n.Id < nextNode.Id))
+                                    {
+                                        nextNode = n;
+                                    }
+                                }
+                            }
+                        }
+
+                        selectedLm = lm;
+                        selectedLoc = loc;
+                        selectedNodes = nodes;
+                        selectedClearedSeq = clearedSeq;
+                        selectedMaxSeq = maxSeq;
+                        selectedNextNode = nextNode;
+
+                        if (nextNode != null)
+                            break;
+                    }
+
+                    if (selectedLm == null)
+                        return null;
+
+                    string nextKind = "none";
+                    if (selectedNextNode != null)
+                    {
+                        if (TryGetNullableLong(() => selectedNextNode.QuestMasterId, out _))
+                            nextKind = "battle";
+                        else if (TryGetNullableLong(() => selectedNextNode.EpisodeMasterId, out _))
+                            nextKind = "scenario";
+                        else if (TryGetNullableLong(() => selectedNextNode.MazeMasterId, out _))
+                            nextKind = "maze_gate";
+                        else
+                            nextKind = "unknown";
+                    }
+
+                    bool isOpen = false;
+                    if (selectedNextNode != null)
+                    {
+                        bool openOk = !TryGetNullableDateTimeOffset(() => selectedNextNode.OpenDate, out var openDt) || openDt <= nowUtc;
+                        bool unlockOk = !TryGetNullableDateTimeOffset(() => selectedNextNode.UnlockDate, out var unlockDt) || unlockDt <= nowUtc;
+                        bool closeOk = !TryGetNullableDateTimeOffset(() => selectedNextNode.CloseDate, out var closeDt) || closeDt > nowUtc;
+                        isOpen = openOk && unlockOk && closeOk;
+                    }
+
+                    bool isLockedByPrev = false;
+                    if (selectedNextNode != null
+                        && TryGetNullableLong(() => selectedNextNode.PreviousNodeId, out long prevNodeId)
+                        && nodeById.TryGetValue(prevNodeId, out var prevNode))
+                    {
+                        locByMasterId.TryGetValue(prevNode.LocationMasterId, out var prevLoc);
+                        int prevCleared = prevLoc != null ? prevLoc.ClearedSequence : 0;
+                        isLockedByPrev = prevCleared < prevNode.Sequence;
+                    }
+
+                    bool isClearedAll = selectedNextNode == null;
+                    bool playable = selectedNextNode != null
+                        && isOpen
+                        && !isLockedByPrev
+                        && (nextKind == "battle" || nextKind == "scenario");
+
+                    return new
+                    {
+                        location_master_id = selectedLm.Id,
+                        name = selectedLm.Name ?? "",
+                        cleared_sequence = selectedClearedSeq,
+                        max_sequence = selectedMaxSeq,
+                        total_nodes = selectedNodes != null ? selectedNodes.Count : 0,
+                        next_sequence = selectedNextNode != null ? selectedNextNode.Sequence : (int?)null,
+                        next_node_id = selectedNextNode != null ? selectedNextNode.Id : (long?)null,
+                        next_node_name = selectedNextNode != null ? (selectedNextNode.Name ?? "") : null,
+                        next_route_name = selectedNextNode != null ? (selectedNextNode.RouteName ?? "") : null,
+                        next_node_kind = nextKind,
+                        is_open = isOpen,
+                        is_locked_by_previous = isLockedByPrev,
+                        is_cleared_all = isClearedAll,
+                        playable,
+                        sequence_updated_at = selectedLoc != null ? SafeIsoDate(selectedLoc.SequenceUpdatedAt) : null
+                    };
+                }
+
+                var normalSummary = BuildDifficultySummary(normalMasters);
+                if (normalSummary != null)
+                    mainQuestState["normal"] = normalSummary;
+
+                var hardSummary = BuildDifficultySummary(hardMasters);
+                if (hardSummary != null)
+                    mainQuestState["hard"] = hardSummary;
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.LogSource?.LogError("ReadStateJson.main_quest failed: " + ex.Message);
+        }
+
         return JsonSerializer.Serialize(new
         {
             ok = true,
@@ -2070,7 +2284,8 @@ public class BridgeBehaviour : MonoBehaviour
                 best_damage = exBestDamage,
                 best_damage_pct = exBestDamagePct,
                 first_difficult_sequence = exFirstDifficultSeq
-            }
+            },
+            main_quest = mainQuestState
         });
     }
 
