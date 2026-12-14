@@ -1923,3 +1923,275 @@ def test_tuneup_spender_chrome_buttons_use_click_button_when_ui_has_them(tmp_pat
     assert inp.button_clicks[0][1] == (105, 720)
     assert inp.button_clicks[2][1] == (1755, 930)
 
+
+def test_stale_affordable_count_zero_with_live_ore_above_min_cost_does_not_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    btn_funds = (906, 326)
+
+    class _NoopOcr:
+        def read_text(self, _crop, enhance: bool = True) -> str:
+            return ""
+
+        def read_int(self, _crop) -> int | None:
+            return None
+
+    def _run_case(name: str, include_options: bool) -> tuple[int, list[tuple[int, int]]]:
+        state = {"ore": 80, "lv": 110}
+
+        class _BridgeInput(RecordingInput):
+            def get_state(self):
+                tu_phase: dict[str, object] = {
+                    "exchange_limits": [],
+                    "min_option_cost": 50,
+                    "affordable_count": 0,  # Stale C# count!
+                    "options_count": 1,
+                }
+                if include_options:
+                    tu_phase["options"] = [
+                        {
+                            "option_id": 1,
+                            "kind": "mining",
+                            "category": "Mining",
+                            "name": "Mining Rate (Funds)",
+                            "sub_tab": "",
+                            "current_level": state["lv"],
+                            "max_level": 120,
+                            "cost_x1": 50,
+                            "remaining_limit": None,
+                        }
+                    ]
+                return {
+                    "ok": True,
+                    "maze": {
+                        "ore": state["ore"],
+                        "tuneup_store": {
+                            "active": True,
+                            "ore": state["ore"],
+                            "category": "Mining",
+                            "magnification": "Single",
+                            "limit_was_increased": False,
+                        },
+                        "tuneup_phase": tu_phase,
+                    },
+                }
+
+        inp = _BridgeInput()
+        inp.on_click = lambda xy: (
+            state.__setitem__("ore", state["ore"] - 50) or state.__setitem__("lv", state["lv"] + 1)
+            if xy == btn_funds and state["ore"] >= 50
+            else None
+        )
+        cfg = TuneUpConfig(
+            spend_mode="single",
+            use_tracker=False,
+            sweep_type_gear_fallback=False,
+            priority_queue=[TuneUpRule(tab="Mining", item="Mining Rate (Funds)")],
+        )
+        logger = AssistLogger(tmp_path / name)
+        try:
+            spender = TuneUpSpender(
+                cfg,
+                _NoopOcr(),  # type: ignore[arg-type]
+                inp,  # type: ignore[arg-type]
+                logger,
+                settle_sec=0.0,
+                toast_wait_sec=0.0,
+                sleep_fn=lambda _s: None,
+            )
+            monkeypatch.setattr(
+                spender,
+                "inspect_cards",
+                lambda _bgr: [
+                    TuneUpCard(
+                        title="Mining Rate (Funds)",
+                        level_text=f"Lv{state['lv']}/120",
+                        button_state="action" if state["ore"] >= 50 else "not_enough",
+                        button_xy=btn_funds,
+                        cost=50 if state["ore"] >= 50 else None,
+                    )
+                ],
+            )
+            rem = spender.run_spend_session(501, CANONICAL_SIZE, lambda: dummy)
+        finally:
+            logger.close()
+        return rem, [xy for _, xy, _ in inp.clicks]
+
+    rem_with_opts, clicks_with_opts = _run_case("stale_aff_with_opts", include_options=True)
+    assert rem_with_opts == 30
+    assert clicks_with_opts == [btn_funds, TUNEUP_DONE_PT]
+
+    rem_no_opts, clicks_no_opts = _run_case("stale_aff_no_opts", include_options=False)
+    assert rem_no_opts == 30
+    assert clicks_no_opts == [btn_funds, TUNEUP_DONE_PT]
+
+    # When all live_options are LvMAX or daily-exhausted, cleanly exit with Done only.
+    class _AllDoneBridgeInput(RecordingInput):
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": 80,
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": 80,
+                        "category": "Mining",
+                        "magnification": "Single",
+                    },
+                    "tuneup_phase": {
+                        "exchange_limits": [],
+                        "min_option_cost": None,
+                        "affordable_count": 0,
+                        "options_count": 2,
+                        "options": [
+                            {
+                                "option_id": 1,
+                                "kind": "mining",
+                                "category": "Mining",
+                                "name": "Mining Rate (Funds)",
+                                "sub_tab": "",
+                                "current_level": 120,
+                                "max_level": 120,
+                                "cost_x1": None,
+                                "remaining_limit": None,
+                            },
+                            {
+                                "option_id": 2,
+                                "kind": "daily",
+                                "category": "Daily",
+                                "name": "Aggressive Skill Report I",
+                                "sub_tab": "Skill Report I",
+                                "current_level": None,
+                                "max_level": None,
+                                "cost_x1": 20,
+                                "remaining_limit": 0,
+                            },
+                        ],
+                    },
+                },
+            }
+
+    inp_done = _AllDoneBridgeInput()
+    logger_done = AssistLogger(tmp_path / "all_done_opts")
+    try:
+        spender_done = TuneUpSpender(
+            TuneUpConfig(spend_mode="single", use_tracker=False, sweep_type_gear_fallback=True),
+            _NoopOcr(),  # type: ignore[arg-type]
+            inp_done,  # type: ignore[arg-type]
+            logger_done,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+        assert spender_done.run_spend_session(502, CANONICAL_SIZE, lambda: dummy) == 80
+        assert [xy for _, xy, _ in inp_done.clicks] == [TUNEUP_DONE_PT]
+    finally:
+        logger_done.close()
+
+
+def test_sweep_remaining_ore_when_already_on_type_gear_checks_all_subtabs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dummy = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    btn_xy = (906, 326)
+    state = {"ore": 70, "sub_tab": "Physical", "en_lv": 109}
+    inspected_subtabs: list[str] = []
+
+    class _NoopOcr:
+        def read_text(self, _crop, enhance: bool = True) -> str:
+            return ""
+
+        def read_int(self, _crop) -> int | None:
+            return None
+
+    class _TypeGearBridgeInput(RecordingInput):
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": state["ore"],
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": state["ore"],
+                        "category": "TypeEquipment",
+                        "magnification": "Single",
+                    },
+                },
+            }
+
+    inp = _TypeGearBridgeInput()
+
+    def on_click(xy: tuple[int, int]) -> None:
+        if xy == btn_xy:
+            if state["sub_tab"] == "EN" and state["ore"] >= 30 and state["en_lv"] < 110:
+                state["ore"] -= 30
+                state["en_lv"] += 1
+            elif state["sub_tab"] == "Agile" and state["ore"] >= 40:
+                state["ore"] -= 40
+
+    inp.on_click = on_click
+    cfg = TuneUpConfig(
+        spend_mode="single",
+        use_tracker=False,
+        sweep_type_gear_fallback=True,
+        priority_queue=[],
+    )
+    logger = AssistLogger(tmp_path / "sweep_already_tg")
+    try:
+        spender = TuneUpSpender(
+            cfg,
+            _NoopOcr(),  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+
+        # Already on Type Gear -> real _navigate_tab returns tab_changed=False!
+        def fake_nav_subtab(sub_tab, frame, assumed_subtab, hwnd, csize, cap):
+            state["sub_tab"] = sub_tab
+            return (frame, sub_tab.lower())
+
+        def fake_inspect(_bgr):
+            inspected_subtabs.append(state["sub_tab"])
+            if state["sub_tab"] == "Physical":
+                return [
+                    TuneUpCard("Phys. Type Sensor", "Lv110/110", "lvmax", btn_xy, None),
+                ]
+            if state["sub_tab"] == "EN":
+                if state["en_lv"] >= 110:
+                    return [TuneUpCard("EN Type Sensor", "Lv110/110", "lvmax", btn_xy, None)]
+                return [
+                    TuneUpCard(
+                        "EN Type Sensor",
+                        f"Lv{state['en_lv']}/110",
+                        "action" if state["ore"] >= 30 else "not_enough",
+                        btn_xy,
+                        30 if state["ore"] >= 30 else None,
+                    ),
+                ]
+            return [
+                TuneUpCard(
+                    "Agile Type Sensor",
+                    "Lv10/110",
+                    "action" if state["ore"] >= 40 else "not_enough",
+                    btn_xy,
+                    40 if state["ore"] >= 40 else None,
+                ),
+            ]
+
+        monkeypatch.setattr(spender, "_navigate_subtab", fake_nav_subtab)
+        monkeypatch.setattr(spender, "inspect_cards", fake_inspect)
+
+        rem = spender.run_spend_session(601, CANONICAL_SIZE, lambda: dummy)
+        assert rem == 0
+        assert "Physical" in inspected_subtabs
+        assert "EN" in inspected_subtabs
+        assert "Agile" in inspected_subtabs
+        assert [xy for _, xy, _ in inp.clicks].count(btn_xy) == 2
+        assert inp.clicks[-1][1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+

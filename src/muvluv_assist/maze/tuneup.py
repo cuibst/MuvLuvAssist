@@ -1032,15 +1032,26 @@ class TuneUpSpender:
             return -1
 
         live_state = self._get_live_state()
-        if live_state and self.tracker is not None:
-            t_lvls = (live_state.get("maze") or {}).get("tuneup_levels")
-            if isinstance(t_lvls, dict) and t_lvls:
-                if hasattr(self.tracker, "sync_from_bridge"):
-                    self.tracker.sync_from_bridge(t_lvls)
-                elif hasattr(self.tracker, "items") and isinstance(self.tracker.items, dict):
-                    for k, lv in t_lvls.items():
-                        if str(k) in self.tracker.items and isinstance(lv, int):
-                            self.tracker.items[str(k)]["level"] = lv
+        maze_state = (live_state.get("maze") or {}) if isinstance(live_state, dict) else {}
+        if not isinstance(maze_state, dict):
+            maze_state = {}
+        tu_store = maze_state.get("tuneup_store")
+        if not isinstance(tu_store, dict):
+            tu_store = {}
+        tu_phase = maze_state.get("tuneup_phase")
+        if not isinstance(tu_phase, dict):
+            tu_phase = None
+        live_options = tu_phase.get("options") if isinstance(tu_phase, dict) else None
+        if not isinstance(live_options, list):
+            live_options = None
+        limit_was_increased = bool(tu_store.get("limit_was_increased"))
+
+        if self.tracker is not None and (live_options is not None or limit_was_increased):
+            self.tracker.sync_from_live_options(
+                live_options or [],
+                self.cfg.priority_queue,
+                limit_was_increased=limit_was_increased,
+            )
 
         ore = self._read_live_ore(frame, live_state=live_state)
         if not self.cfg.enabled:
@@ -1070,7 +1081,12 @@ class TuneUpSpender:
                 return_value=0,
             )
 
-        if self.tracker is not None and self.cfg.use_tracker and self._all_targets_done_in_tracker():
+        if (
+            self.tracker is not None
+            and self.cfg.use_tracker
+            and not self._has_live_unmaxed_target(live_options, ore)
+            and self._all_targets_done_in_tracker()
+        ):
             return self._finish_with_done(
                 ore,
                 hwnd,
@@ -1086,8 +1102,7 @@ class TuneUpSpender:
         session_lvmax: set[tuple[str, str, str]] = set()
         unavailable_mult_tabs: set[tuple[str, str]] = set()
 
-        # Zero-OCR TuneupPhaseData check (Daily limits + minimum live option cost)
-        tu_phase = ((live_state or {}).get("maze") or {}).get("tuneup_phase")
+        # Zero-OCR TuneupPhaseData check (Daily limits + live affordability)
         if isinstance(tu_phase, dict):
             ex_limits = tu_phase.get("exchange_limits")
             if isinstance(ex_limits, list) and ex_limits:
@@ -1105,11 +1120,67 @@ class TuneUpSpender:
                         f"[Tune-up | Ore: {ore}] [MemoryDB] Daily limits exhausted -> skipping Daily tab"
                     )
             min_opt_cost = tu_phase.get("min_option_cost")
-            affordable_cnt = tu_phase.get("affordable_count")
-            if (isinstance(min_opt_cost, int) and min_opt_cost > ore) or (
-                isinstance(affordable_cnt, int)
-                and int(tu_phase.get("options_count") or 0) > 0
-                and affordable_cnt <= 0
+            if isinstance(live_options, list) and live_options:
+                dict_options = [o for o in live_options if isinstance(o, dict)]
+                live_costs: list[int] = []
+                all_options_done = bool(dict_options)
+                for opt in dict_options:
+                    rem_lim = opt.get("remaining_limit")
+                    cur_lv = opt.get("current_level")
+                    max_lv = opt.get("max_level")
+                    opt_daily_done = opt.get("kind") == "daily" and (
+                        all_daily_exhausted
+                        or _normalize_subtab(str(opt.get("sub_tab") or ""))
+                        in exhausted_daily_subtabs
+                    )
+                    is_exhausted = (
+                        isinstance(rem_lim, int)
+                        and not isinstance(rem_lim, bool)
+                        and rem_lim <= 0
+                    ) or opt_daily_done
+                    is_maxed = (
+                        isinstance(cur_lv, int)
+                        and not isinstance(cur_lv, bool)
+                        and isinstance(max_lv, int)
+                        and not isinstance(max_lv, bool)
+                        and max_lv > 0
+                        and cur_lv >= max_lv
+                    )
+                    if not (is_exhausted or is_maxed):
+                        all_options_done = False
+                        cost_x1 = opt.get("cost_x1")
+                        if (
+                            isinstance(cost_x1, int)
+                            and not isinstance(cost_x1, bool)
+                            and cost_x1 > 0
+                        ):
+                            live_costs.append(cost_x1)
+                if live_costs and min(live_costs) > ore:
+                    return self._finish_with_done(
+                        ore,
+                        hwnd,
+                        client_size,
+                        reason=(
+                            f"[Tune-up | Ore: {ore}] [MemoryDB] No affordable Tune-up options "
+                            f"(min cost={min(live_costs)}) ->"
+                        ),
+                        return_value=ore,
+                    )
+                if not live_costs and all_options_done:
+                    return self._finish_with_done(
+                        ore,
+                        hwnd,
+                        client_size,
+                        reason=(
+                            f"[Tune-up | Ore: {ore}] [MemoryDB] All Tune-up options are LvMAX "
+                            "or daily-exhausted ->"
+                        ),
+                        return_value=ore,
+                    )
+            elif (
+                isinstance(min_opt_cost, int)
+                and not isinstance(min_opt_cost, bool)
+                and min_opt_cost > ore
             ):
                 return self._finish_with_done(
                     ore,
@@ -1122,12 +1193,11 @@ class TuneUpSpender:
                     return_value=ore,
                 )
 
-        live_options = tu_phase.get("options") if isinstance(tu_phase, dict) else None
         planned_queue, min_unaffordable = self._plan_spend_queue(
             ore,
             session_lvmax,
             all_daily_exhausted,
-            live_options=live_options if isinstance(live_options, list) else None,
+            live_options=live_options,
             exhausted_daily_subtabs=exhausted_daily_subtabs,
         )
         if not planned_queue and not self.cfg.sweep_type_gear_fallback:
@@ -1269,15 +1339,15 @@ class TuneUpSpender:
             if ore <= 0:
                 break
             prev_tab = assumed_tab
-            frame, assumed_tab, tab_ok = self._navigate_tab(
+            frame, assumed_tab, tab_changed = self._navigate_tab(
                 "Type Gear", frame, assumed_tab, hwnd, client_size, capture_fn
             )
             if frame is None:
                 return -1
-            if not tab_ok:
-                break
-            if assumed_tab != prev_tab:
+            if tab_changed or assumed_tab != prev_tab:
                 assumed_subtab = None
+            if assumed_tab != "Type Gear":
+                break
 
             frame, assumed_subtab = self._navigate_subtab(
                 sub_tab, frame, assumed_subtab, hwnd, client_size, capture_fn
@@ -1306,7 +1376,7 @@ class TuneUpSpender:
                 if card.button_state != "action" or "type " not in card.title.lower():
                     continue
                 fallback_rule = TuneUpRule(tab="Type Gear", sub_tab=sub_tab, item=card.title)
-                rule_key = ("Type Gear", sub_tab.lower(), _normalize_text(card.title))
+                rule_key = ("type gear", sub_tab.lower(), _normalize_text(card.title))
                 if rule_key in session_lvmax:
                     continue
                 ore = self._spend_rule_loop(
@@ -1331,6 +1401,77 @@ class TuneUpSpender:
                 f"[Tune-up | Ore: {ore}] Nothing left to spend (all items maxed or Daily claimed) -> skipping remaining Ore={ore}"
             )
         return ore
+
+    def _has_live_unmaxed_target(
+        self,
+        live_options: list[dict[str, Any]] | None,
+        ore: int,
+    ) -> bool:
+        """Return True when live MemoryDB options show an unmaxed/available configured target."""
+        if not live_options:
+            return False
+        for rule in self.cfg.priority_queue:
+            if rule.target_mode == "skip":
+                continue
+            canon = _canonical_tab_name(rule.tab)
+            if canon is None:
+                continue
+            opt = self._match_live_option(rule, canon, live_options)
+            if opt is None:
+                continue
+            cur_lv = opt.get("current_level")
+            max_lv = opt.get("max_level")
+            rem_lim = opt.get("remaining_limit")
+            cost_x1 = opt.get("cost_x1")
+            if isinstance(rem_lim, int) and not isinstance(rem_lim, bool) and rem_lim <= 0:
+                continue
+            if (
+                isinstance(cur_lv, int)
+                and not isinstance(cur_lv, bool)
+                and isinstance(max_lv, int)
+                and not isinstance(max_lv, bool)
+                and max_lv > 0
+                and cur_lv >= max_lv
+            ):
+                continue
+            if (
+                rule.target_mode == "level"
+                and rule.target_level > 0
+                and isinstance(cur_lv, int)
+                and not isinstance(cur_lv, bool)
+                and cur_lv >= rule.target_level
+            ):
+                continue
+            if (
+                isinstance(cost_x1, int)
+                and not isinstance(cost_x1, bool)
+                and cost_x1 > ore
+            ):
+                continue
+            return True
+
+        if self.cfg.sweep_type_gear_fallback:
+            for opt in live_options:
+                if not isinstance(opt, dict) or opt.get("kind") != "type_gear":
+                    continue
+                cur_lv = opt.get("current_level")
+                max_lv = opt.get("max_level")
+                cost_x1 = opt.get("cost_x1")
+                if (
+                    isinstance(cur_lv, int)
+                    and not isinstance(cur_lv, bool)
+                    and isinstance(max_lv, int)
+                    and not isinstance(max_lv, bool)
+                    and max_lv > 0
+                    and cur_lv < max_lv
+                    and not (
+                        isinstance(cost_x1, int)
+                        and not isinstance(cost_x1, bool)
+                        and cost_x1 > ore
+                    )
+                ):
+                    return True
+        return False
 
     def _all_targets_done_in_tracker(self) -> bool:
         if self.tracker is None:
