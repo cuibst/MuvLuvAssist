@@ -14,6 +14,7 @@ from muvluv_assist.maze.policies import (
     choose_event_action,
     choose_relic_card,
     choose_route_node,
+    choose_route_option_from_memory,
     choose_shop_action,
     choose_support_action,
     detect_route_nodes,
@@ -519,3 +520,83 @@ def test_disabled_event_and_support_list_buttons_skipped(ocr_engine: OcrEngine):
     )
     assert leave_xy == SUPPORT_LEAVE_PT
     assert "Leave" in leave_desc
+
+
+def test_choose_route_option_from_memory_priority_risk_and_tie_break() -> None:
+    cfg = RouteConfig(
+        priority=["SHOP", "DISASTER_BATTLE", "RISKY_BATTLE", "BATTLE", "REST"],
+        rest_hp_threshold=35,
+        smart_risk_routing=True,
+        risky_battle_min_hp=65,
+    )
+
+    # 1. Standard priority order: SHOP > BATTLE
+    opts_shop = [
+        {"option_id": 1, "type": "Battle", "ore_amount": 100},
+        {"option_id": 2, "type": "Shop", "ore_amount": 0},
+    ]
+    chosen, ntype, bonus = choose_route_option_from_memory(opts_shop, 90, cfg)
+    assert chosen is opts_shop[1]
+    assert ntype == "SHOP"
+    assert bonus == 0.0
+
+    # 2. REST emergency override when min_hp < rest_hp_threshold
+    opts_rest = [
+        {"option_id": 1, "type": "Shop", "ore_amount": 50},
+        {"option_id": 2, "type": "Rest", "ore_amount": 0},
+    ]
+    chosen_rest, ntype_rest, _ = choose_route_option_from_memory(opts_rest, 25, cfg)
+    assert chosen_rest is opts_rest[1]
+    assert ntype_rest == "REST"
+
+    # 3. Smart risk routing demotes DISASTER_BATTLE + RISKY_BATTLE when low HP / high risk
+    opts_risk = [
+        {"option_id": 1, "type": "DisasterBattle", "ore_amount": 120},
+        {"option_id": 2, "type": "RiskyBattle", "ore_amount": 90},
+        {"option_id": 3, "type": "Battle", "ore_amount": 20},
+    ]
+    chosen_safe, ntype_safe, _ = choose_route_option_from_memory(
+        opts_risk, 50, cfg, avg_hp_pct=45
+    )
+    assert chosen_safe is opts_risk[2]
+    assert ntype_safe == "BATTLE"
+
+    # 4. Tie-breaking between equal-priority BATTLE cards via relic priority & ore_amount
+    opts_tie_relic = [
+        {
+            "option_id": 1,
+            "type": "Battle",
+            "ore_amount": 40,
+            "rewards": [{"relic_master_id": 1, "name": "Iron Plate", "rarity": "R"}],
+            "is_selected": True,
+        },
+        {
+            "option_id": 2,
+            "type": "Battle",
+            "ore_amount": 40,
+            "rewards": [{"relic_master_id": 2, "name": "Double Strike", "rarity": "SSR"}],
+            "is_selected": False,
+        },
+    ]
+    chosen_relic, ntype_relic, bonus_relic = choose_route_option_from_memory(
+        opts_tie_relic, 95, cfg, relic_priority=["Double Strike"]
+    )
+    assert chosen_relic is opts_tie_relic[1]
+    assert ntype_relic == "BATTLE"
+    assert bonus_relic > 0.0
+
+    opts_tie_ore = [
+        {"option_id": 1, "type": "Battle", "ore_amount": 15},
+        {"option_id": 2, "type": "Battle", "ore_amount": 95},
+    ]
+    chosen_ore, ntype_ore, bonus_ore = choose_route_option_from_memory(opts_tie_ore, 95, cfg)
+    assert chosen_ore is opts_tie_ore[1]
+    assert ntype_ore == "BATTLE"
+    assert bonus_ore > 0.0
+
+    # 5. Fallback card_name & empty list handling
+    opts_card_fb = [{"option_id": 1, "type": "Select", "card_name": "Workshop"}]
+    chosen_fb, ntype_fb, _ = choose_route_option_from_memory(opts_card_fb, 95, cfg)
+    assert chosen_fb is opts_card_fb[0]
+    assert ntype_fb == "WORKSHOP"
+    assert choose_route_option_from_memory([], 95, cfg) == (None, None, 0.0)

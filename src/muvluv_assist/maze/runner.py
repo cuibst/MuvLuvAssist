@@ -21,6 +21,7 @@ from muvluv_assist.maze.policies import (
     choose_event_option_from_decision,
     choose_relic_card,
     choose_route_node,
+    choose_route_option_from_memory,
     choose_shop_action,
     choose_support_action,
     detect_route_nodes,
@@ -43,6 +44,7 @@ from muvluv_assist.vision.matcher import (
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import (
     BOTTOM_NAV_QUEST_PT,
+    CANONICAL_SIZE,
     COMBAT_SKIP_BOX,
     EVENT_CHOICE_BOXES,
     LOBBY_ARROW_LEFT_PT,
@@ -948,6 +950,148 @@ class MazeRunner:
                 f"[MemoryDB/{btn_src}] Single route ({rtype or 'Unknown'}) -> Select Route"
             )
             return f"Route confirm {rtype or 'Single'}"
+
+        if isinstance(route_opts, list) and len(route_opts) >= 2:
+            has_usable_targets = any(
+                isinstance(o, dict)
+                and (
+                    bool(str(o.get("button_path") or "").strip())
+                    or (
+                        isinstance(o.get("x"), int)
+                        and not isinstance(o.get("x"), bool)
+                        and isinstance(o.get("y"), int)
+                        and not isinstance(o.get("y"), bool)
+                    )
+                )
+                for o in route_opts
+            )
+            if has_usable_targets:
+                live_min_hp = live_maze.get("min_hp_pct")
+                if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
+                    min_hp = max(0, min(100, live_min_hp))
+                    self._last_min_hp_pct = min_hp
+                elif isinstance(self._last_min_hp_pct, int) and not isinstance(
+                    self._last_min_hp_pct, bool
+                ):
+                    min_hp = self._last_min_hp_pct
+                else:
+                    min_hp = 100
+
+                squad_hps = live_maze.get("squad_hp_pcts")
+                squad_size = (
+                    len(squad_hps) if isinstance(squad_hps, list) and squad_hps else None
+                )
+                live_relics = live_maze.get("relic_ids")
+                raw_avg_hp = live_maze.get("avg_hp_pct")
+                avg_hp_pct = (
+                    raw_avg_hp
+                    if isinstance(raw_avg_hp, int) and not isinstance(raw_avg_hp, bool)
+                    else None
+                )
+                raw_alive = live_maze.get("alive_count")
+                alive_count = (
+                    raw_alive
+                    if isinstance(raw_alive, int) and not isinstance(raw_alive, bool)
+                    else None
+                )
+                chosen_opt, chosen_type, chosen_bonus = choose_route_option_from_memory(
+                    route_opts,
+                    min_hp,
+                    self.cfg.route,
+                    relic_priority=self.cfg.relic_priority,
+                    avg_hp_pct=avg_hp_pct,
+                    alive_count=alive_count,
+                    squad_size=squad_size,
+                    relic_count=len(live_relics) if isinstance(live_relics, list) else 0,
+                )
+                if chosen_opt is not None and chosen_type is not None:
+                    btn_path = str(chosen_opt.get("button_path") or "").strip() or None
+                    opt_x = chosen_opt.get("x")
+                    opt_y = chosen_opt.get("y")
+                    scaled_xy: tuple[int, int] | None = None
+                    if (
+                        isinstance(opt_x, int)
+                        and not isinstance(opt_x, bool)
+                        and isinstance(opt_y, int)
+                        and not isinstance(opt_y, bool)
+                    ):
+                        sx, sy = opt_x, opt_y
+                        ui_payload = self._tick_ui_payload
+                        if isinstance(ui_payload, dict):
+                            sw = ui_payload.get("screen_width") or ui_payload.get("width")
+                            sh = ui_payload.get("screen_height") or ui_payload.get("height")
+                            if (
+                                isinstance(sw, int)
+                                and not isinstance(sw, bool)
+                                and isinstance(sh, int)
+                                and not isinstance(sh, bool)
+                                and sw > 0
+                                and sh > 0
+                                and (sw, sh) != CANONICAL_SIZE
+                            ):
+                                sx = int(round(opt_x * CANONICAL_SIZE[0] / float(sw)))
+                                sy = int(round(opt_y * CANONICAL_SIZE[1] / float(sh)))
+                        scaled_xy = (sx, sy)
+
+                    is_selected = chosen_opt.get("is_selected") is True
+                    has_clickable = bool(
+                        (btn_path and hasattr(self.input_ctrl, "click_button"))
+                        or scaled_xy is not None
+                    )
+                    if is_selected or has_clickable:
+                        if not is_selected:
+                            clicked = False
+                            if btn_path and hasattr(self.input_ctrl, "click_button"):
+                                try:
+                                    clicked = bool(
+                                        self.input_ctrl.click_button(
+                                            btn_path, scaled_xy, client_size
+                                        )
+                                    )
+                                except OSError as exc:
+                                    self.logger.debug(
+                                        f"[Run #{self.run_num}] Transient route card click error for {btn_path!r} ({exc}) -> retrying"
+                                    )
+                                    return "WAIT"
+                            elif scaled_xy is not None:
+                                clicked = self._click(hwnd, scaled_xy, client_size)
+                            if not clicked:
+                                return "WAIT"
+                            self._empty_route_polls = 0
+                            opt_labels = [
+                                str(o.get("type") or o.get("card_name") or "?")
+                                for o in route_opts
+                                if isinstance(o, dict)
+                            ]
+                            self.logger.status(
+                                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                                f"[MemoryDB/UI] Route options: {opt_labels} (min_hp={min_hp}%) "
+                                f"-> Selecting {chosen_type} (bonus={chosen_bonus:.1f})"
+                            )
+                            return f"Route select {chosen_type}"
+
+                        is_battle = chosen_type in (
+                            "BATTLE",
+                            "RISKY_BATTLE",
+                            "BOSS_BATTLE",
+                            "DISASTER_BATTLE",
+                        )
+                        if is_battle:
+                            self._enforce_battle_pacing()
+                        clicked, btn_src = self._click_ui_key(
+                            hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
+                        )
+                        if not clicked:
+                            return "WAIT"
+                        self._empty_route_polls = 0
+                        if is_battle:
+                            self._last_battle_at = self._monotonic()
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                            f"[MemoryDB/{btn_src}] Route confirmed -> {chosen_type} "
+                            f"(bonus={chosen_bonus:.1f}, min_hp={min_hp}%)"
+                        )
+                        return f"Route confirm {chosen_type}"
 
         frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
         if frame_bgr is None:

@@ -21,6 +21,7 @@ from muvluv_assist.maze.policies import (
     _normalize_route_type,
     choose_event_option_from_decision,
     choose_route_node,
+    choose_route_option_from_memory,
     score_route_reward_bonus,
 )
 from muvluv_assist.maze.runner import MazeRunner
@@ -683,3 +684,249 @@ def test_item_selection_and_workshop_resolution_barriers_and_handlers(tmp_path: 
         assert fb_inp.client_clicks[1][1] == SUPPORT_LEAVE_PT
     finally:
         logger_fb.close()
+
+
+def test_maze_runner_multi_option_route_zero_ocr_and_older_dll_fallback(tmp_path: Path) -> None:
+    # 1. Multi-option MemoryDB zero-OCR selection with reward tie-break & screen_size scaling
+    route_ui_unselected = {
+        "ok": True,
+        "active_screen": "Maze",
+        "screen_width": 960,
+        "screen_height": 506,
+        "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+        "buttons": [
+            {
+                "name": "SelectRouteButton",
+                "path": "SafeArea/RouteSelection/Footer/SelectRouteButton",
+                "text": "Select Route",
+                "x": 848,
+                "y": 462,
+                "interactable": True,
+            }
+        ],
+    }
+    route_state_unselected = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "RouteSelection",
+            "area": 30,
+            "ore": 200,
+            "min_hp_pct": 88,
+            "avg_hp_pct": 92,
+            "alive_count": 5,
+            "squad_hp_pcts": [95, 92, 90, 95, 88],
+            "relic_ids": [1, 2],
+            "route_options": [
+                {
+                    "option_id": 1,
+                    "type": "Battle",
+                    "description": "Plain fight",
+                    "ore_amount": 10,
+                    "rewards": [{"relic_master_id": 10, "name": "Iron Plate", "rarity": "R"}],
+                    "relic_options": [],
+                    "x": 550,
+                    "y": 150,
+                    "button_path": "SafeArea/GameUi/Maze/RouteSelection/Card1",
+                    "is_selected": False,
+                    "card_name": "Battle",
+                },
+                {
+                    "option_id": 2,
+                    "type": "Battle",
+                    "description": "SSR relic fight",
+                    "ore_amount": 80,
+                    "rewards": [{"relic_master_id": 20, "name": "Double Strike", "rarity": "SSR"}],
+                    "relic_options": ["Double Strike"],
+                    "x": 550,
+                    "y": 270,
+                    "button_path": "SafeArea/GameUi/Maze/RouteSelection/Card2",
+                    "is_selected": False,
+                    "card_name": "Battle",
+                },
+            ],
+        },
+    }
+
+    inp_sel = _MockBridgeInput(
+        ui_sequence=[route_ui_unselected],
+        state_sequence=[route_state_unselected],
+    )
+    win = _NoopWindowController()
+    ocr = _FakeOcr()
+    logger_sel = AssistLogger(tmp_path / "route_mem_select")
+    try:
+        cfg = AppConfig(
+            window=WindowConfig(screenshot_interval_sec=0.0),
+            relic_priority=["Double Strike"],
+        )
+        runner = MazeRunner(
+            cfg,
+            win,  # type: ignore[arg-type]
+            inp_sel,  # type: ignore[arg-type]
+            ocr,  # type: ignore[arg-type]
+            logger_sel,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Route select BATTLE"
+        assert win.capture_calls == 0
+        assert ocr.calls == 0
+        assert len(inp_sel.button_clicks) == 1
+        clicked_path, clicked_xy, _, _ = inp_sel.button_clicks[0]
+        assert clicked_path == "SafeArea/GameUi/Maze/RouteSelection/Card2"
+        assert clicked_xy == (
+            int(round(550 * CANONICAL_SIZE[0] / 960.0)),
+            int(round(270 * CANONICAL_SIZE[1] / 506.0)),
+        )
+    finally:
+        logger_sel.close()
+
+    # 2. Pre-selected DisasterBattle enforces battle pacing and clicks select_route with zero OCR
+    sleep_calls: list[float] = []
+    now_holder = [10.0]
+
+    def _fake_monotonic() -> float:
+        return now_holder[0]
+
+    def _fake_sleep(sec: float) -> None:
+        sleep_calls.append(sec)
+        now_holder[0] += sec
+
+    route_ui_confirm = {
+        "ok": True,
+        "active_screen": "Maze",
+        "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+        "buttons": [
+            {
+                "name": "SelectRouteButton",
+                "path": "SafeArea/RouteSelection/Footer/SelectRouteButton",
+                "text": "Select Route",
+                "x": 1697,
+                "y": 924,
+                "interactable": True,
+            }
+        ],
+    }
+    route_state_confirm = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "RouteSelection",
+            "area": 30,
+            "ore": 200,
+            "min_hp_pct": 95,
+            "route_options": [
+                {
+                    "option_id": 1,
+                    "type": "DisasterBattle",
+                    "ore_amount": 100,
+                    "rewards": [],
+                    "relic_options": [],
+                    "x": 1100,
+                    "y": 320,
+                    "button_path": "SafeArea/GameUi/Maze/RouteSelection/Card1",
+                    "is_selected": True,
+                    "card_name": "DisasterBattle",
+                },
+                {
+                    "option_id": 2,
+                    "type": "Battle",
+                    "ore_amount": 20,
+                    "rewards": [],
+                    "relic_options": [],
+                    "x": 1100,
+                    "y": 540,
+                    "button_path": "SafeArea/GameUi/Maze/RouteSelection/Card2",
+                    "is_selected": False,
+                    "card_name": "Battle",
+                },
+            ],
+        },
+    }
+    inp_conf = _MockBridgeInput(
+        ui_sequence=[route_ui_confirm],
+        state_sequence=[route_state_confirm],
+    )
+    logger_conf = AssistLogger(tmp_path / "route_mem_confirm")
+    try:
+        cfg_conf = AppConfig(
+            window=WindowConfig(screenshot_interval_sec=0.0, min_battle_interval_sec=4.0),
+            route=RouteConfig(
+                priority=["DISASTER_BATTLE", "BATTLE"],
+                smart_risk_routing=False,
+            ),
+        )
+        runner_conf = MazeRunner(
+            cfg_conf,
+            win,  # type: ignore[arg-type]
+            inp_conf,  # type: ignore[arg-type]
+            ocr,  # type: ignore[arg-type]
+            logger_conf,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=_fake_sleep,
+            monotonic_fn=_fake_monotonic,
+        )
+        runner_conf._last_battle_at = 9.0
+        res_conf = runner_conf.step_once()
+        assert res_conf == "Route confirm DISASTER_BATTLE"
+        assert win.capture_calls == 0
+        assert ocr.calls == 0
+        assert sleep_calls == [pytest.approx(3.0, abs=0.01)]
+        assert runner_conf._last_battle_at == pytest.approx(13.0, abs=0.01)
+        assert inp_conf.button_clicks[-1][0] == "SafeArea/RouteSelection/Footer/SelectRouteButton"
+    finally:
+        logger_conf.close()
+
+    # 3. Older DLL without card coords/button_path falls back cleanly to OCR detect_route_nodes
+    old_dll_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "RouteSelection",
+            "area": 30,
+            "ore": 200,
+            "min_hp_pct": 90,
+            "route_options": [
+                {"option_id": 1, "type": "Shop"},
+                {"option_id": 2, "type": "Battle"},
+            ],
+        },
+    }
+
+    class _CaptureWindow(_NoopWindowController):
+        def capture_rgb(self, _hwnd: int):
+            from PIL import Image
+
+            self.capture_calls += 1
+            return Image.new("RGB", CANONICAL_SIZE, (0, 0, 0))
+
+    win_cap = _CaptureWindow()
+    ocr_fb = _FakeOcr(
+        lines_queue=[
+            [OcrLine(text="SHOP", score=0.99, box=Box(60, 15, 240, 45))],
+        ]
+    )
+    inp_fb = _MockBridgeInput(
+        ui_sequence=[route_ui_confirm],
+        state_sequence=[old_dll_state],
+    )
+    logger_fb_old = AssistLogger(tmp_path / "route_old_dll_fb")
+    try:
+        runner_fb = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win_cap,  # type: ignore[arg-type]
+            inp_fb,  # type: ignore[arg-type]
+            ocr_fb,  # type: ignore[arg-type]
+            logger_fb_old,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res_fb = runner_fb.step_once()
+        assert res_fb == "Route select SHOP"
+        assert win_cap.capture_calls == 1
+        assert ocr_fb.calls >= 1
+        assert len(inp_fb.client_clicks) == 1
+    finally:
+        logger_fb_old.close()

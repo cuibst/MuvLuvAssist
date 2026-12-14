@@ -290,8 +290,7 @@ def read_lowest_squad_hp(bgr: np.ndarray, ocr: OcrEngine) -> int:
     return min(values) if values else 100
 
 
-def choose_route_node(
-    nodes: list[RouteNode],
+def _build_route_priority_order(
     min_hp_pct: int,
     cfg: RouteConfig,
     *,
@@ -299,11 +298,8 @@ def choose_route_node(
     alive_count: int | None = None,
     squad_size: int | None = None,
     relic_count: int = 0,
-) -> RouteNode | None:
-    """Select the highest-priority route node, with optional Smart Risk Routing & REST override."""
-    if not nodes:
-        return None
-
+) -> list[str]:
+    """Compute effective route-type priority order with optional risk routing and REST override."""
     ordered = [item.strip().upper() for item in cfg.priority if item.strip()]
     if cfg.smart_risk_routing:
         risk_score, _risk_label = assess_maze_combat_risk(
@@ -328,6 +324,31 @@ def choose_route_node(
     if min_hp_pct < cfg.rest_hp_threshold:
         ordered = ["REST"] + [item for item in ordered if item != "REST"]
 
+    return ordered
+
+
+def choose_route_node(
+    nodes: list[RouteNode],
+    min_hp_pct: int,
+    cfg: RouteConfig,
+    *,
+    avg_hp_pct: int | None = None,
+    alive_count: int | None = None,
+    squad_size: int | None = None,
+    relic_count: int = 0,
+) -> RouteNode | None:
+    """Select the highest-priority route node, with optional Smart Risk Routing & REST override."""
+    if not nodes:
+        return None
+
+    ordered = _build_route_priority_order(
+        min_hp_pct,
+        cfg,
+        avg_hp_pct=avg_hp_pct,
+        alive_count=alive_count,
+        squad_size=squad_size,
+        relic_count=relic_count,
+    )
     rank_map = {name: idx for idx, name in enumerate(ordered)}
     fallback_rank = len(ordered)
 
@@ -339,6 +360,62 @@ def choose_route_node(
             item[0],
         ),
     )[1]
+
+
+def choose_route_option_from_memory(
+    route_options: list[dict[str, Any]],
+    min_hp_pct: int,
+    cfg: RouteConfig,
+    *,
+    relic_priority: list[str] | tuple[str, ...] = (),
+    avg_hp_pct: int | None = None,
+    alive_count: int | None = None,
+    squad_size: int | None = None,
+    relic_count: int = 0,
+) -> tuple[dict[str, Any] | None, str | None, float]:
+    """Select the best MemoryDB `route_options` entry by priority rank then reward bonus."""
+    if not isinstance(route_options, list) or not route_options:
+        return (None, None, 0.0)
+
+    candidates: list[tuple[int, dict[str, Any], str]] = []
+    for idx, opt in enumerate(route_options):
+        if not isinstance(opt, dict):
+            continue
+        raw_type = str(opt.get("type") or "").strip()
+        node_type = _normalize_route_type(raw_type) if raw_type else None
+        if node_type is None:
+            raw_card = str(opt.get("card_name") or "").strip()
+            node_type = _normalize_route_type(raw_card) if raw_card else None
+        if node_type is not None:
+            candidates.append((idx, opt, node_type))
+
+    if not candidates:
+        return (None, None, 0.0)
+
+    ordered = _build_route_priority_order(
+        min_hp_pct,
+        cfg,
+        avg_hp_pct=avg_hp_pct,
+        alive_count=alive_count,
+        squad_size=squad_size,
+        relic_count=relic_count,
+    )
+    rank_map = {name: idx for idx, name in enumerate(ordered)}
+    fallback_rank = len(ordered)
+    prio_list = list(relic_priority)
+
+    best_key: tuple[int, float, int] | None = None
+    best_result: tuple[dict[str, Any], str, float] | None = None
+    for orig_idx, opt, node_type in candidates:
+        priority_rank = rank_map.get(node_type.upper(), fallback_rank)
+        reward_bonus = score_route_reward_bonus(opt, prio_list)
+        key = (priority_rank, -reward_bonus, orig_idx)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_result = (opt, node_type, reward_bonus)
+
+    assert best_result is not None
+    return best_result
 
 
 _RARITY_BONUS_MAP: dict[str, float] = {
@@ -888,6 +965,7 @@ __all__ = [
     "choose_event_option_from_decision",
     "choose_relic_card",
     "choose_route_node",
+    "choose_route_option_from_memory",
     "choose_shop_action",
     "choose_support_action",
     "detect_route_nodes",
