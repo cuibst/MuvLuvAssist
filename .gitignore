@@ -5,6 +5,7 @@ logs/
 spike_captures/
 explore_captures/
 .superpowers/
+docs/superpowers/
 .worktrees/
 *.log
 *.egg-info/
