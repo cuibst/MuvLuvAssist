@@ -108,6 +108,7 @@ _TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
 ACTIVE_RUN_BARRIER_NODES: frozenset[str] = frozenset(
     {
         "Combat",
+        "Scenario",
         "MazeRelicSelection",
         "MazeRouteSelection",
         "MazeEvent",

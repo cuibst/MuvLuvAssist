@@ -16,6 +16,7 @@ from muvluv_assist.paths import find_resource
 ACTIVE_RUN_BARRIER_NODES: frozenset[str] = frozenset(
     {
         "Combat",
+        "Scenario",
         "MazeRelicSelection",
         "MazeRouteSelection",
         "MazeEvent",
