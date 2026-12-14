@@ -1182,7 +1182,7 @@ def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, mon
 
         assert win.findChildren(QGroupBox) == []
 
-        for tab_name in ("Main", "Maze Dive", "Simulation", "Exercises", "Team Solver", "Setting"):
+        for tab_name in ("Main", "Main Quest", "Maze Dive", "Simulation", "Exercises", "Team Solver", "Setting"):
             win.nav_buttons[tab_name].click()
             app.processEvents()
             page = win.stack.currentWidget()
@@ -1210,6 +1210,7 @@ def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, mon
             win.daily_run_idle,
             win.daily_run_sim,
             win.daily_run_exercises,
+            win.daily_run_main_quest,
             win.daily_run_maze,
             win.refresh_main_status_btn,
             win.rdp_launch_btn,
@@ -1371,6 +1372,154 @@ def test_dropdown_and_completer_light_palette_and_qss(tmp_path: Path):
         assert _luma(popup_pal.color(QPalette.ColorRole.WindowText)) < 80
     finally:
         win.close()
+
+
+def test_ui_main_quest_tab_help_badges_installer_and_status(tmp_path: Path, monkeypatch):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QMessageBox, QToolTip
+    from muvluv_assist.bridge_installer import InstallResult
+    from muvluv_assist.config import DailyRoutineConfig, MainQuestConfig
+    from muvluv_assist.ui import theme
+
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.nav_buttons["Main Quest"].objectName() == "NavButton"
+        win.nav_buttons["Main Quest"].click()
+        app.processEvents()
+        assert win.start_btn.text() == "Start Main Quest"
+        assert "Main Quest" in win.start_help_badge.toolTip()
+
+        win.nav_buttons["Main"].click()
+        app.processEvents()
+        assert win.start_btn.text() == "Start Daily Routine"
+        assert "Daily" in win.start_help_badge.toolTip()
+
+        # Round-trip Main Quest & daily.run_main_quest fields
+        win.nav_buttons["Main Quest"].click()
+        app.processEvents()
+        mode_idx = win.mq_mode_combo.findData("normal_then_hard")
+        assert mode_idx >= 0
+        win.mq_mode_combo.setCurrentIndex(mode_idx)
+        win.mq_auto_skip_combat_check.setChecked(False)
+        win.mq_auto_skip_scenario_check.setChecked(False)
+        win.mq_max_defeat_spin.setValue(4)
+        form_idx = win.mq_auto_form_combo.findData("attack")
+        win.mq_auto_form_combo.setCurrentIndex(form_idx)
+        win.mq_equip_memory_check.setChecked(False)
+        win.daily_run_main_quest.setChecked(True)
+
+        out_cfg = win.to_config()
+        assert out_cfg.main_quest.mode == "normal_then_hard"
+        assert out_cfg.main_quest.auto_skip_combat is False
+        assert out_cfg.main_quest.auto_skip_scenario is False
+        assert out_cfg.main_quest.max_defeat_retries == 4
+        assert out_cfg.main_quest.auto_formation == "attack"
+        assert out_cfg.main_quest.equip_memory is False
+        assert out_cfg.daily.run_main_quest is True
+
+        win.load_from_config(
+            AppConfig(
+                main_quest=MainQuestConfig(mode="hard_then_normal", max_defeat_retries=2),
+                daily=DailyRoutineConfig(run_main_quest=False),
+            )
+        )
+        assert win.mq_mode_combo.currentData() == "hard_then_normal"
+        assert win.mq_max_defeat_spin.value() == 2
+        assert win.daily_run_main_quest.isChecked() is False
+
+        # HelpBadge instances & instant QToolTip hover behavior
+        for badge in (
+            win.mq_mode_help,
+            win.mq_skip_combat_help,
+            win.mq_skip_scenario_help,
+            win.mq_defeat_help,
+            win.mq_auto_form_help,
+            win.start_help_badge,
+            win.bridge_install_help_badge,
+        ):
+            assert isinstance(badge, theme.HelpBadge)
+            assert badge.objectName() == "HelpBadge"
+            assert badge.toolTip()
+
+        shown: list[str] = []
+        hidden: list[bool] = []
+        monkeypatch.setattr(QToolTip, "showText", lambda _pos, text, *_args: shown.append(text))
+        monkeypatch.setattr(QToolTip, "hideText", lambda: hidden.append(True))
+
+        enter_ev = QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4))
+        win.mq_mode_help.enterEvent(enter_ev)
+        win.mq_mode_help.leaveEvent(QEvent(QEvent.Type.Leave))
+        assert shown == [win.mq_mode_help.toolTip()]
+        assert hidden == [True]
+
+        qss = theme.build_app_qss("", "", "")
+        assert "QLabel#HelpBadge" in qss
+        assert "QToolTip" in qss
+
+        # _install_bridge_plugin_clicked passes restart_if_running=True
+        restart_flags: list[bool] = []
+        monkeypatch.setattr("muvluv_assist.ui.app.detect_game_dir", lambda: tmp_path)
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QFileDialog.getExistingDirectory",
+            lambda *_args, **_kwargs: str(tmp_path),
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.question",
+            lambda *_args, **_kwargs: QMessageBox.StandardButton.No,
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.information",
+            lambda *_args, **_kwargs: None,
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.install_bridge_plugin",
+            lambda game_dir, *, restart_if_running=False, **_kwargs: (
+                restart_flags.append(restart_if_running)
+                or InstallResult(ok=True, message="OK", dest_path=game_dir)
+            ),
+        )
+        win.bridge_install_plugin_btn.click()
+        assert restart_flags == [True]
+
+        # _format_main_status renders Main Quest Normal & Hard progress
+        status_txt = MainWindow._format_main_status(
+            {
+                "main_quest": {
+                    "normal": {
+                        "cleared_sequence": 120,
+                        "max_sequence": 150,
+                        "next_node_name": "Ch4-110-7",
+                        "next_node_kind": "battle",
+                        "is_open": True,
+                        "is_locked_by_previous": False,
+                        "is_cleared_all": False,
+                        "playable": True,
+                    },
+                    "hard": {
+                        "cleared_sequence": 50,
+                        "max_sequence": 150,
+                        "next_node_name": "Ch2-50-3",
+                        "next_node_kind": "maze_gate",
+                        "is_open": True,
+                        "is_locked_by_previous": False,
+                        "is_cleared_all": False,
+                        "playable": False,
+                    },
+                }
+            }
+        )
+        assert "Main Quest" in status_txt
+        assert "Normal: Ch4-110-7 (120/150)" in status_txt
+        assert "Hard: Ch2-50-3 (50/150)" in status_txt
+    finally:
+        win.close()
+        app.processEvents()
+
 
 
 

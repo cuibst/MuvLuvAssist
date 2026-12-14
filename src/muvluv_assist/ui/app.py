@@ -55,6 +55,7 @@ from muvluv_assist.bridge_installer import (
 )
 from muvluv_assist.config import (
     VALID_EXERCISE_DIFFICULTIES,
+    VALID_MAIN_QUEST_MODES,
     AppConfig,
     TuneUpRule,
     load_config,
@@ -63,6 +64,7 @@ from muvluv_assist.config import (
 from muvluv_assist.daily.runner import DailyRoutineRunner
 from muvluv_assist.exercises.runner import ExercisesRunner
 from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.main_quest.runner import MainQuestRunner
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
 from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
@@ -76,10 +78,12 @@ from muvluv_assist.ui.theme import (
     MASCOT_OPACITY,
     MIN_WINDOW_SIZE,
     NAV_WIDTH,
+    HelpBadge,
     apply_app_theme,
     apply_no_focus,
     build_app_qss,
     make_hairline,
+    make_help_badge,
     make_mascot_pixmap,
     make_section_card,
 )
@@ -107,6 +111,7 @@ _NAV_TABS: tuple[str, ...] = (
 
 _TAB_START_LABELS: dict[str, str] = {
     "Main": "Start Daily Routine",
+    "Main Quest": "Start Main Quest",
     "Maze Dive": "Start Maze Dive",
     "Simulation": "Start Simulation",
     "Exercises": "Start Exercises",
@@ -114,9 +119,25 @@ _TAB_START_LABELS: dict[str, str] = {
 
 _TAB_WORKER_MODES: dict[str, str] = {
     "Main": "daily",
+    "Main Quest": "main_quest",
     "Maze Dive": "maze",
     "Simulation": "simulation",
     "Exercises": "exercises",
+}
+
+_TAB_START_HELP: dict[str, str] = {
+    "Main": "Runs enabled Daily Routine phases in order (Extracurricular, Idle Mining, Simulation, Exercises, optional Main Quest, and Maze Dive).",
+    "Main Quest": "Navigates to Main Quest and pushes Normal/Hard campaign battles and Scenarios until cleared, gated, or defeat-limited.",
+    "Maze Dive": "Starts Maze Dive exploration runs with relic, route, shop, rest, event, and post-run Tune-Up automation.",
+    "Simulation": "Runs Battle Simulation towers according to your selected tower order, Auto Formation, and defeat retry policy.",
+    "Exercises": "Navigates to Tactical Exercises and runs the selected difficulty until daily attempts are exhausted.",
+}
+
+_MAIN_QUEST_MODE_LABELS: dict[str, str] = {
+    "normal": "Normal",
+    "hard": "Hard",
+    "normal_then_hard": "Normal -> Hard",
+    "hard_then_normal": "Hard -> Normal",
 }
 
 _RELIC_ROUTE_CARD_HEIGHT = 234
@@ -588,6 +609,7 @@ class MazeWorker(QThread):
                     f"idle={self.cfg.daily.run_idle_mining} | "
                     f"sim={self.cfg.daily.run_simulation} | "
                     f"exercises={self.cfg.daily.run_exercises} | "
+                    f"main_quest={self.cfg.daily.run_main_quest} | "
                     f"maze={self.cfg.daily.run_maze_dive}"
                 )
                 daily_runner = DailyRoutineRunner(
@@ -605,6 +627,24 @@ class MazeWorker(QThread):
                 finally:
                     with self._lock:
                         self._active_daily_runner = None
+            elif self.mode == "main_quest":
+                logger.status(
+                    f"Starting Main Quest ({mode_label}) | "
+                    f"mode={self.cfg.main_quest.mode} | "
+                    f"skip_combat={self.cfg.main_quest.auto_skip_combat} | "
+                    f"skip_scenario={self.cfg.main_quest.auto_skip_scenario} | "
+                    f"max_defeat_retries={self.cfg.main_quest.max_defeat_retries} | "
+                    f"auto_formation={self.cfg.main_quest.auto_formation}"
+                )
+                mq_runner = MainQuestRunner(
+                    self.cfg,
+                    window_ctrl,
+                    input_ctrl,
+                    ocr,
+                    logger,
+                    hotkey_checker=hotkey_checker,
+                )
+                mq_runner.run(max_steps=max_steps)
             elif self.mode == "extracurricular":
                 logger.status(
                     f"Starting Extracurricular & Idle Mining ({mode_label}) | "
@@ -859,8 +899,8 @@ class MainWindow(QMainWindow):
         self.nav_group.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
 
-        active_tabs = ("Main", "Maze Dive", "Simulation", "Exercises", "Team Solver")
-        placeholder_tabs = ("Main Quest", "Event")
+        active_tabs = ("Main", "Main Quest", "Maze Dive", "Simulation", "Exercises", "Team Solver")
+        placeholder_tabs = ("Event",)
 
         for name in active_tabs:
             idx = _NAV_TABS.index(name)
@@ -910,7 +950,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget(panel)
         self.stack.addWidget(self._build_main_page())
-        self.stack.addWidget(self._build_coming_soon_page())
+        self.stack.addWidget(self._build_main_quest_page())
         self.stack.addWidget(self._build_maze_dive_page())
         self.stack.addWidget(self._build_simulation_page())
         self.stack.addWidget(self._build_exercises_page())
@@ -974,13 +1014,15 @@ class MainWindow(QMainWindow):
         self.daily_run_idle = QCheckBox("2. Idle Mining Collect", daily_box)
         self.daily_run_sim = QCheckBox("3. Battle Simulation", daily_box)
         self.daily_run_exercises = QCheckBox("4. Exercises (Tactical)", daily_box)
-        self.daily_run_maze = QCheckBox("5. Maze Dive", daily_box)
+        self.daily_run_main_quest = QCheckBox("5. Main Quest (Opt-in)", daily_box)
+        self.daily_run_maze = QCheckBox("6. Maze Dive", daily_box)
         for row_i, col_i, chk in (
             (0, 0, self.daily_run_extracurricular),
             (1, 0, self.daily_run_idle),
             (2, 0, self.daily_run_sim),
             (0, 1, self.daily_run_exercises),
-            (1, 1, self.daily_run_maze),
+            (1, 1, self.daily_run_main_quest),
+            (2, 1, self.daily_run_maze),
         ):
             apply_no_focus(chk)
             daily_grid.addWidget(chk, row_i, col_i)
@@ -1124,6 +1166,35 @@ class MainWindow(QMainWindow):
         else:
             lines.append("Exercises\n  Unavailable")
 
+        mq = state.get("main_quest")
+        if isinstance(mq, dict):
+            mq_lines: list[str] = ["Main Quest"]
+            for key, label in (("normal", "Normal"), ("hard", "Hard")):
+                info = mq.get(key)
+                if not isinstance(info, dict):
+                    mq_lines.append(f"  {label}: Unavailable")
+                    continue
+                cleared = _fmt(info.get("cleared_sequence"))
+                max_seq = _fmt(info.get("max_sequence"))
+                if info.get("is_cleared_all"):
+                    mq_lines.append(f"  {label}: Cleared ({cleared}/{max_seq})")
+                else:
+                    stage = _fmt(info.get("next_node_name"), f"Seq {_fmt(info.get('next_sequence'))}")
+                    if info.get("playable"):
+                        tag = "Playable"
+                    elif info.get("next_node_kind") == "maze_gate":
+                        tag = "Maze Gate"
+                    elif info.get("is_locked_by_previous"):
+                        tag = "Locked"
+                    elif info.get("is_open") is False:
+                        tag = "Closed"
+                    else:
+                        tag = "Unavailable"
+                    mq_lines.append(f"  {label}: {stage} ({cleared}/{max_seq}) [{tag}]")
+            lines.append("\n".join(mq_lines))
+        else:
+            lines.append("Main Quest\n  Unavailable")
+
         return "\n".join(lines)
 
     def _refresh_main_status(self, _checked: bool = False) -> None:
@@ -1160,9 +1231,9 @@ class MainWindow(QMainWindow):
         self.refresh_main_status_btn.setEnabled(True)
 
     def _make_auto_formation_card(
-        self, parent: QWidget
-    ) -> tuple[QFrame, _NoWheelComboBox, QCheckBox]:
-        """Build the shared Auto Formation SectionCard for Exercises and Simulation."""
+        self, parent: QWidget, *, help_text: str | None = None
+    ) -> tuple[QFrame, _NoWheelComboBox, QCheckBox, HelpBadge | None]:
+        """Build the shared Auto Formation SectionCard for Simulation, Exercises, and Main Quest."""
         form_box, form_layout = make_section_card("Auto Formation", parent)
         form_row = QHBoxLayout()
         form_row.setSpacing(6)
@@ -1176,11 +1247,123 @@ class MainWindow(QMainWindow):
         ):
             combo.addItem(label, userData=key)
         form_row.addWidget(combo, 1)
+        badge: HelpBadge | None = None
+        if help_text:
+            badge = make_help_badge(help_text, form_box)
+            form_row.addWidget(badge)
         form_layout.addLayout(form_row)
         equip_check = QCheckBox("Equip a Memory to each student (on Auto)", form_box)
         apply_no_focus(equip_check)
         form_layout.addWidget(equip_check)
-        return form_box, combo, equip_check
+        return form_box, combo, equip_check, badge
+
+    def _build_main_quest_page(self) -> QScrollArea:
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget(scroll)
+        content.setObjectName("ScrollContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
+
+        diff_box, diff_layout = make_section_card("Difficulty & Progression", content)
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
+        mode_row.addWidget(QLabel("Mode:", diff_box))
+        self.mq_mode_combo = _NoWheelComboBox(diff_box)
+        for key in VALID_MAIN_QUEST_MODES:
+            self.mq_mode_combo.addItem(
+                _MAIN_QUEST_MODE_LABELS.get(key, key), userData=key
+            )
+        mode_row.addWidget(self.mq_mode_combo, 1)
+        self.mq_mode_help = make_help_badge(
+            "Choose Normal, Hard, or sequential modes (Normal -> Hard / Hard -> Normal) "
+            "that automatically switch when a difficulty is cleared, gated, or locked.",
+            diff_box,
+        )
+        mode_row.addWidget(self.mq_mode_help)
+        diff_layout.addLayout(mode_row)
+        layout.addWidget(diff_box)
+
+        policy_box, policy_layout = make_section_card(
+            "Combat, Scenario & Defeat Policy", content
+        )
+        skip_combat_row = QHBoxLayout()
+        skip_combat_row.setSpacing(6)
+        self.mq_auto_skip_combat_check = QCheckBox("Auto-skip Combat", policy_box)
+        apply_no_focus(self.mq_auto_skip_combat_check)
+        self.mq_skip_combat_help = make_help_badge(
+            "Automatically skips Main Quest battle waves during Combat (uses Direct Bridge bypass if enabled in Setting).",
+            policy_box,
+        )
+        skip_combat_row.addWidget(self.mq_auto_skip_combat_check)
+        skip_combat_row.addWidget(self.mq_skip_combat_help)
+        skip_combat_row.addStretch(1)
+        policy_layout.addLayout(skip_combat_row)
+
+        skip_scen_row = QHBoxLayout()
+        skip_scen_row.setSpacing(6)
+        self.mq_auto_skip_scenario_check = QCheckBox(
+            "Auto-skip Scenario & Choices", policy_box
+        )
+        apply_no_focus(self.mq_auto_skip_scenario_check)
+        self.mq_skip_scenario_help = make_help_badge(
+            "Opens Scenario Menu, toggles Skip ON once, clicks dialogue choices without toggling Skip off, and dismisses rewards.",
+            policy_box,
+        )
+        skip_scen_row.addWidget(self.mq_auto_skip_scenario_check)
+        skip_scen_row.addWidget(self.mq_skip_scenario_help)
+        skip_scen_row.addStretch(1)
+        policy_layout.addLayout(skip_scen_row)
+
+        defeat_row = QHBoxLayout()
+        defeat_row.setSpacing(6)
+        defeat_row.addWidget(QLabel("Max Defeat Retries:", policy_box))
+        self.mq_max_defeat_spin = QSpinBox(policy_box)
+        self.mq_max_defeat_spin.setRange(0, 10)
+        self.mq_max_defeat_spin.setFixedWidth(72)
+        self.mq_defeat_help = make_help_badge(
+            "Retries a defeated stage up to this count; once exceeded, exits to Home and switches to the next difficulty or stops.",
+            policy_box,
+        )
+        defeat_row.addWidget(self.mq_max_defeat_spin)
+        defeat_row.addWidget(self.mq_defeat_help)
+        defeat_row.addStretch(1)
+        policy_layout.addLayout(defeat_row)
+        layout.addWidget(policy_box)
+
+        (
+            form_box,
+            self.mq_auto_form_combo,
+            self.mq_equip_memory_check,
+            mq_form_badge,
+        ) = self._make_auto_formation_card(
+            content,
+            help_text=(
+                "Optionally runs Auto-Formation before clicking Deploy on QuestPreparation; "
+                "empty squads always fall back to Balance."
+            ),
+        )
+        assert mq_form_badge is not None
+        self.mq_auto_form_help = mq_form_badge
+        layout.addWidget(form_box)
+
+        note = QLabel(
+            "Note: Select this tab and press Start Main Quest to push campaign stages "
+            "(also available as an opt-in phase on the Main tab).",
+            content,
+        )
+        note.setObjectName("MutedHint")
+        note.setWordWrap(True)
+        note.setStyleSheet("font-style: italic;")
+        layout.addWidget(note)
+        layout.addStretch(1)
+
+        scroll.setWidget(content)
+        return scroll
 
     def _build_exercises_page(self) -> QScrollArea:
         scroll = QScrollArea(self)
@@ -1227,7 +1410,7 @@ class MainWindow(QMainWindow):
         run_layout.addLayout(defeat_row)
         layout.addWidget(run_box)
 
-        form_box, self.ex_auto_form_combo, self.ex_equip_memory_check = (
+        form_box, self.ex_auto_form_combo, self.ex_equip_memory_check, _ = (
             self._make_auto_formation_card(content)
         )
         layout.addWidget(form_box)
@@ -1302,7 +1485,7 @@ class MainWindow(QMainWindow):
         run_layout.addLayout(defeat_row)
         layout.addWidget(run_box)
 
-        form_box, self.sim_auto_form_combo, self.sim_equip_memory_check = (
+        form_box, self.sim_auto_form_combo, self.sim_equip_memory_check, _ = (
             self._make_auto_formation_card(content)
         )
         layout.addWidget(form_box)
@@ -1498,6 +1681,13 @@ class MainWindow(QMainWindow):
         apply_no_focus(self.bridge_install_plugin_btn)
         self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
         plugin_row.addWidget(self.bridge_install_plugin_btn, 1)
+
+        self.bridge_install_help_badge = make_help_badge(
+            "Closes running Muv-Luv Girls Garden X if needed, installs BepInEx 6 if missing, "
+            "copies and SHA-256 verifies MuvLuvBridge.dll, and relaunches the game automatically.",
+            battle_box,
+        )
+        plugin_row.addWidget(self.bridge_install_help_badge)
 
         self.bridge_uninstall_plugin_btn = QPushButton("Uninstall Bridge...", battle_box)
         self.bridge_uninstall_plugin_btn.setObjectName("ActionSecondary")
@@ -2138,11 +2328,17 @@ class MainWindow(QMainWindow):
         apply_no_focus(self.dry_run_check)
         layout.addWidget(self.dry_run_check)
 
+        start_row = QHBoxLayout()
+        start_row.setContentsMargins(0, 0, 0, 0)
+        start_row.setSpacing(6)
         self.start_btn = QPushButton("Start", panel)
         self.start_btn.setObjectName("ActionPrimary")
         apply_no_focus(self.start_btn)
         self.start_btn.clicked.connect(self.start_runner)
-        layout.addWidget(self.start_btn)
+        self.start_help_badge = make_help_badge(_TAB_START_HELP["Main"], panel)
+        start_row.addWidget(self.start_btn, 1)
+        start_row.addWidget(self.start_help_badge)
+        layout.addLayout(start_row)
 
         btn_row1 = QHBoxLayout()
         btn_row1.setContentsMargins(0, 0, 0, 0)
@@ -2177,12 +2373,17 @@ class MainWindow(QMainWindow):
             self.start_btn.setText(label)
             self.start_btn.setToolTip("")
             self.start_btn.setEnabled(not running)
+            self.start_help_badge.set_help_text(
+                _TAB_START_HELP.get(tab_name, f"Starts {tab_name}.")
+            )
         else:
             self.start_btn.setText("Start")
-            self.start_btn.setToolTip(
-                "Switch to Main, Maze Dive, Simulation, or Exercises to start"
+            placeholder_tip = (
+                "Switch to Main, Main Quest, Maze Dive, Simulation, or Exercises to start"
             )
+            self.start_btn.setToolTip(placeholder_tip)
             self.start_btn.setEnabled(False)
+            self.start_help_badge.set_help_text(placeholder_tip)
 
     def _reset_tuneup_tracker(self) -> None:
         TuneUpTracker.load(Path(self.cfg.tune_up.tracker_path)).reset()
@@ -2436,7 +2637,17 @@ class MainWindow(QMainWindow):
         self.daily_run_idle.setChecked(bool(cfg.daily.run_idle_mining))
         self.daily_run_sim.setChecked(bool(cfg.daily.run_simulation))
         self.daily_run_exercises.setChecked(bool(cfg.daily.run_exercises))
+        self.daily_run_main_quest.setChecked(bool(cfg.daily.run_main_quest))
         self.daily_run_maze.setChecked(bool(cfg.daily.run_maze_dive))
+
+        mq_mode_idx = self.mq_mode_combo.findData(cfg.main_quest.mode)
+        self.mq_mode_combo.setCurrentIndex(max(0, mq_mode_idx))
+        self.mq_auto_skip_combat_check.setChecked(bool(cfg.main_quest.auto_skip_combat))
+        self.mq_auto_skip_scenario_check.setChecked(bool(cfg.main_quest.auto_skip_scenario))
+        self.mq_max_defeat_spin.setValue(int(cfg.main_quest.max_defeat_retries))
+        mq_form_idx = self.mq_auto_form_combo.findData(cfg.main_quest.auto_formation)
+        self.mq_auto_form_combo.setCurrentIndex(max(0, mq_form_idx))
+        self.mq_equip_memory_check.setChecked(bool(cfg.main_quest.equip_memory))
 
         diff_idx = self.ex_difficulty_combo.findData(cfg.exercises.difficulty)
         self.ex_difficulty_combo.setCurrentIndex(max(0, diff_idx))
@@ -2548,12 +2759,22 @@ class MainWindow(QMainWindow):
                 auto_formation=str(self.ex_auto_form_combo.currentData() or "none"),
                 equip_memory=self.ex_equip_memory_check.isChecked(),
             ),
+            main_quest=replace(
+                cfg.main_quest,
+                mode=str(self.mq_mode_combo.currentData() or "normal"),
+                auto_skip_combat=self.mq_auto_skip_combat_check.isChecked(),
+                auto_skip_scenario=self.mq_auto_skip_scenario_check.isChecked(),
+                max_defeat_retries=int(self.mq_max_defeat_spin.value()),
+                auto_formation=str(self.mq_auto_form_combo.currentData() or "none"),
+                equip_memory=self.mq_equip_memory_check.isChecked(),
+            ),
             daily=replace(
                 cfg.daily,
                 run_extracurricular=self.daily_run_extracurricular.isChecked(),
                 run_idle_mining=self.daily_run_idle.isChecked(),
                 run_simulation=self.daily_run_sim.isChecked(),
                 run_exercises=self.daily_run_exercises.isChecked(),
+                run_main_quest=self.daily_run_main_quest.isChecked(),
                 run_maze_dive=self.daily_run_maze.isChecked(),
             ),
         )
@@ -2602,9 +2823,11 @@ class MainWindow(QMainWindow):
                 auto_bepinex = reply == QMessageBox.StandardButton.Yes
 
         if auto_bepinex:
-            result = install_bridge_plugin(chosen_path, auto_install_bepinex=True)
+            result = install_bridge_plugin(
+                chosen_path, auto_install_bepinex=True, restart_if_running=True
+            )
         else:
-            result = install_bridge_plugin(chosen_path)
+            result = install_bridge_plugin(chosen_path, restart_if_running=True)
         if result.ok:
             self.append_log(f"[INFO] {result.message}")
             QMessageBox.information(self, "Bridge Plugin Installed", result.message)

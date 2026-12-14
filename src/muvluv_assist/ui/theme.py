@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QToolTip, QVBoxLayout, QWidget
 
 DEFAULT_WINDOW_SIZE = (960, 600)
 MIN_WINDOW_SIZE = (840, 500)
@@ -476,6 +476,29 @@ QPlainTextEdit#LogText {{
     font-size: 9.5px;
     color: #12273a;
 }}
+QLabel#HelpBadge {{
+    background-color: rgba(235, 249, 255, 220);
+    border: 1px solid rgba(103, 182, 214, 200);
+    border-radius: 8px;
+    color: #0e7490;
+    font-family: {FONT_MONO};
+    font-size: 9.5px;
+    font-weight: 700;
+}}
+QLabel#HelpBadge:hover {{
+    background-color: rgba(6, 182, 212, 38);
+    border-color: #06b6d4;
+    color: #0b2438;
+}}
+QToolTip {{
+    background-color: #eef8fd;
+    color: #122638;
+    border: 1px solid #0891b2;
+    border-radius: 4px;
+    padding: 4px 7px;
+    font-family: {FONT_MONO};
+    font-size: 9.5px;
+}}
 """
 
 
@@ -541,6 +564,38 @@ def apply_app_theme(app: QApplication | None, qss: str | None = None) -> None:
 def apply_no_focus(widget: QWidget) -> None:
     """Disable focus policy so clickable controls never draw dotted focus rings."""
     widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+
+class HelpBadge(QLabel):
+    """Circular `(?)` badge that displays a styled popup immediately on hover."""
+
+    def __init__(self, help_text: str, parent: QWidget | None = None) -> None:
+        super().__init__("?", parent)
+        self._help_text = help_text
+        self.setObjectName("HelpBadge")
+        self.setFixedSize(16, 16)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        apply_no_focus(self)
+        self.setToolTip(help_text)
+
+    def set_help_text(self, help_text: str) -> None:
+        self._help_text = help_text
+        self.setToolTip(help_text)
+
+    def enterEvent(self, event) -> None:
+        if self._help_text:
+            QToolTip.showText(self.mapToGlobal(QPoint(self.width() + 4, 0)), self._help_text, self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        QToolTip.hideText()
+        super().leaveEvent(event)
+
+
+def make_help_badge(help_text: str, parent: QWidget | None = None) -> HelpBadge:
+    """Create a reusable `(?)` hover tooltip badge."""
+    return HelpBadge(help_text, parent)
 
 
 def make_hairline(
