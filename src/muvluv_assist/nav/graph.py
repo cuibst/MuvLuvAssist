@@ -24,6 +24,8 @@ ACTIVE_RUN_BARRIER_NODES: frozenset[str] = frozenset(
         "MazeShop",
         "MazeTuneUp",
         "MazeSearchResults",
+        "MazeItemSelection",
+        "MazeWorkshop",
     }
 )
 

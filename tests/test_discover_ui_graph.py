@@ -192,6 +192,8 @@ def test_merge_gameplay_subgraph_preserves_discovered_nodes_and_adds_result_and_
         "MazeShop",
         "MazeTuneUp",
         "MazeSearchResults",
+        "MazeItemSelection",
+        "MazeWorkshop",
     }
     result_nodes = {"ResultVictory", "ResultDefeat", "ResultFinish"}
     for node_id in barrier_nodes | result_nodes:
@@ -248,6 +250,8 @@ def test_build_base_graph_connects_all_daily_hubs() -> None:
         "MazeShop",
         "MazeTuneUp",
         "MazeSearchResults",
+        "MazeItemSelection",
+        "MazeWorkshop",
     }
     assert expected_nodes.issubset(set(graph["nodes"].keys()))
 

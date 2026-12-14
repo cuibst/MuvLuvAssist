@@ -78,6 +78,8 @@ _NODE_TO_SCREEN_STATE: dict[str, ScreenState] = {
     "MazeEvent": ScreenState.EVENT,
     "MazeRest": ScreenState.REST,
     "MazeShop": ScreenState.SHOP,
+    "MazeWorkshop": ScreenState.SHOP,
+    "MazeItemSelection": ScreenState.SELECT_RELIC,
     "MazeTuneUp": ScreenState.TUNE_UP,
     "MazeSearchResults": ScreenState.SEARCH_RESULTS,
     "RewardModalWindow": ScreenState.PROMO_POPUP,
@@ -101,6 +103,8 @@ _MAZE_PHASE_NODES: dict[str, tuple[ScreenState, str]] = {
     "EncounterDecision": (ScreenState.EVENT, "MazeEvent"),
     "EncounterOutcome": (ScreenState.EVENT, "MazeEvent"),
     "Shop": (ScreenState.SHOP, "MazeShop"),
+    "ItemSelection": (ScreenState.SELECT_RELIC, "MazeItemSelection"),
+    "Workshop": (ScreenState.SHOP, "MazeWorkshop"),
 }
 
 

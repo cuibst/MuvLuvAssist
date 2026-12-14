@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -54,6 +55,67 @@ _HP_PCT_RE = re.compile(r"(\d+)\s*%")
 _POWER_RE = re.compile(r"Power\s*([\d,]+)", re.IGNORECASE)
 _DISCOUNT_RE = re.compile(r"\d+\s*%?\s*OF", re.IGNORECASE)
 
+_EVENT_ESCAPE_TERMS: tuple[str, ...] = (
+    "escape",
+    "run away",
+    "retreat",
+    "flee",
+    "leave",
+    "ignore",
+    "pass",
+    "walk away",
+    "do nothing",
+)
+_EVENT_ESCAPE_RE = re.compile(
+    r"\b(?:escape|leave|ignore|walk away|flee|retreat|pass|do nothing|run away)\b",
+    re.IGNORECASE,
+)
+_EVENT_RELIC_RE = re.compile(
+    r"\b(?:relic|artifact|enhance relic|upgrade relic)\b",
+    re.IGNORECASE,
+)
+_EVENT_ENHANCE_RELIC_RE = re.compile(
+    r"\b(?:enhance|upgrade)\s+relic\b",
+    re.IGNORECASE,
+)
+_EVENT_ITEM_RE = re.compile(
+    r"\b(?:item|supply|supplies|capsule|consumable)\b",
+    re.IGNORECASE,
+)
+_EVENT_ORE_RE = re.compile(
+    r"\b(?:ore|tatsumiya|mineral|treasure|gold|funds)\b",
+    re.IGNORECASE,
+)
+_EVENT_ORE_GAIN_RE = re.compile(
+    r"\b(?:gain|take|receive|find|collect|obtain|get|loot|mine)\b",
+    re.IGNORECASE,
+)
+_EVENT_HEAL_WORD_RE = re.compile(
+    r"\b(?:heal|recover|restore|repair|rest)\b",
+    re.IGNORECASE,
+)
+_EVENT_HP_WORD_RE = re.compile(r"\bhp\b", re.IGNORECASE)
+_EVENT_BUFF_RE = re.compile(
+    r"\b(?:buff|atk|def|spd|power|boost|stat|strengthen)\b",
+    re.IGNORECASE,
+)
+_EVENT_ATTACK_AS_BUFF_RE = re.compile(
+    r"\b(?:gain|increase|raise|boost)\s+attack\b|\battack\s+(?:buff|boost|power|up|\+|%)\b",
+    re.IGNORECASE,
+)
+_EVENT_BATTLE_RE = re.compile(
+    r"\b(?:battle|fight|challenge|attack|defeat|ambush)\b",
+    re.IGNORECASE,
+)
+_EVENT_HP_SACRIFICE_RE = re.compile(
+    r"(?:\blose\s+(?:\d+\s*%?\s*)?hp\b|\btake\s+damage\b|\bhp\s*-|\bsacrifice\b|\bcurse\b|\baffliction\b)",
+    re.IGNORECASE,
+)
+_EVENT_SPEND_ORE_RE = re.compile(
+    r"(?:\bspend\b|\bpay\b|\bgive\s+(?:\d+\s*)?ore\b)",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class RouteNode:
@@ -96,12 +158,25 @@ def _normalize_route_type(raw_text: str) -> str | None:
     upper = raw_text.upper().replace("-", "_").strip()
     if not upper or upper == "SELECT":
         return None
-    if "RISKY" in upper:
+    compact = re.sub(r"[\s_]+", "", upper)
+    if "DISASTER" in compact:
+        return "DISASTER_BATTLE"
+    if "RISKY" in compact or "ELITE" in compact:
         return "RISKY_BATTLE"
-    if "BOSS" in upper:
+    if "BOSS" in compact:
         return "BOSS_BATTLE"
-    for node_type in ("SHOP", "REST", "EVENT", "SUPPORT", "BATTLE"):
-        if node_type in upper:
+    if "WORKSHOP" in compact or "CRAFT" in compact:
+        return "WORKSHOP"
+    if "ITEMSELECTION" in compact or "ITEM_SELECTION" in upper or "ITEM SELECTION" in upper:
+        return "ITEM_SELECTION"
+    if "RANDOM" in compact or "MYSTERY" in compact or "???" in upper:
+        return "RANDOM"
+    if "ESCAPE" in compact or "EVACUATE" in compact:
+        return "ESCAPE"
+    if "SUPPORT" in compact or "HELP" in compact:
+        return "SUPPORT"
+    for node_type in ("SHOP", "REST", "EVENT", "BATTLE"):
+        if node_type in compact:
             return node_type
     return None
 
@@ -239,9 +314,14 @@ def choose_route_node(
             relic_count=relic_count,
         )
         if risk_score >= 55.0 or min_hp_pct < cfg.risky_battle_min_hp:
-            ordered = [item for item in ordered if item != "RISKY_BATTLE"] + ["RISKY_BATTLE"]
+            risky_types = ("RISKY_BATTLE", "DISASTER_BATTLE")
+            demoted = [item for item in ordered if item in risky_types]
+            for rt in risky_types:
+                if rt not in demoted:
+                    demoted.append(rt)
+            ordered = [item for item in ordered if item not in risky_types] + demoted
         if risk_score >= 75.0:
-            safe_first = ["REST", "SHOP", "EVENT", "SUPPORT"]
+            safe_first = ["REST", "SHOP", "EVENT", "SUPPORT", "ITEM_SELECTION", "WORKSHOP"]
             rest_items = [item for item in ordered if item not in safe_first]
             ordered = safe_first + rest_items
 
@@ -259,6 +339,63 @@ def choose_route_node(
             item[0],
         ),
     )[1]
+
+
+_RARITY_BONUS_MAP: dict[str, float] = {
+    "SSR": 25.0,
+    "LEGENDARY": 25.0,
+    "3": 25.0,
+    "SR": 15.0,
+    "RARE": 15.0,
+    "2": 15.0,
+    "R": 8.0,
+    "COMMON": 8.0,
+    "1": 8.0,
+}
+
+
+def score_route_reward_bonus(
+    route_opt: dict[str, Any],
+    relic_priority: list[str],
+) -> float:
+    """Compute a tie-breaking reward score from a bridge `route_options` entry."""
+    if not isinstance(route_opt, dict):
+        return 0.0
+
+    score = 0.0
+    raw_ore = route_opt.get("ore_amount")
+    if isinstance(raw_ore, (int, float)) and not isinstance(raw_ore, bool) and raw_ore > 0:
+        score += min(30.0, float(raw_ore) * 0.2)
+
+    seen_relics: set[str] = set()
+    rewards = route_opt.get("rewards")
+    if isinstance(rewards, list):
+        for rew in rewards:
+            if not isinstance(rew, dict):
+                continue
+            rname = str(rew.get("name") or "").strip()
+            rrar = str(rew.get("rarity") or "").strip().upper()
+            score += _RARITY_BONUS_MAP.get(rrar, 5.0)
+            if rname:
+                seen_relics.add(rname.lower())
+                prio_idx = _match_priority_index(rname, relic_priority)
+                if prio_idx is not None:
+                    score += max(15.0, 50.0 - prio_idx * 5.0)
+
+    relic_opts = route_opt.get("relic_options")
+    if isinstance(relic_opts, list):
+        for raw_name in relic_opts:
+            rname = str(raw_name or "").strip()
+            if not rname or rname.lower() in seen_relics:
+                continue
+            seen_relics.add(rname.lower())
+            prio_idx = _match_priority_index(rname, relic_priority)
+            if prio_idx is not None:
+                score += max(15.0, 50.0 - prio_idx * 5.0)
+            else:
+                score += 5.0
+
+    return round(score, 2)
 
 
 def choose_relic_card(
@@ -367,6 +504,207 @@ def choose_event_action(
 
     idx, box, text = choices[0]
     return (box.center, f"Event choice {idx + 1}: {text or 'fallback'} (fallback)")
+
+
+def _is_positive_heal_text(text: str) -> bool:
+    if _EVENT_HEAL_WORD_RE.search(text):
+        return True
+    stripped = _EVENT_HP_SACRIFICE_RE.sub(" ", text)
+    return bool(_EVENT_HP_WORD_RE.search(stripped))
+
+
+def _is_battle_text(text: str) -> bool:
+    cleaned = _EVENT_ATTACK_AS_BUFF_RE.sub(" ", text)
+    return bool(_EVENT_BATTLE_RE.search(cleaned))
+
+
+def _score_event_option(
+    option_text: str,
+    *,
+    title: str = "",
+    body: str = "",
+    min_hp_pct: int | None = None,
+    ore: int | None = None,
+    relic_count: int = 0,
+    escape_hp_threshold: int = 35,
+) -> tuple[float, list[str]]:
+    score = 0.0
+    tags: list[str] = []
+
+    has_relic = bool(_EVENT_RELIC_RE.search(option_text))
+    has_item = bool(_EVENT_ITEM_RE.search(option_text))
+    has_spend_ore = bool(_EVENT_SPEND_ORE_RE.search(option_text))
+    has_ore = bool(_EVENT_ORE_RE.search(option_text)) and (
+        not has_spend_ore or bool(_EVENT_ORE_GAIN_RE.search(option_text))
+    )
+    has_heal = _is_positive_heal_text(option_text)
+    has_buff = bool(_EVENT_BUFF_RE.search(option_text) or _EVENT_ATTACK_AS_BUFF_RE.search(option_text))
+    has_battle = _is_battle_text(option_text)
+    has_escape = bool(_EVENT_ESCAPE_RE.search(option_text))
+    has_hp_sacrifice = bool(_EVENT_HP_SACRIFICE_RE.search(option_text))
+
+    if has_relic:
+        score += 100.0
+        tags.append("relic")
+        if relic_count == 0 and _EVENT_ENHANCE_RELIC_RE.search(option_text):
+            score -= 15.0
+            tags.append("no_relics_to_enhance")
+    if has_item:
+        score += 85.0
+        tags.append("item")
+    if has_ore:
+        score += 75.0
+        tags.append("ore")
+    if has_heal:
+        heal_pts = 110.0 if (min_hp_pct is not None and min_hp_pct < 70) else 70.0
+        score += heal_pts
+        tags.append("heal")
+    if has_buff:
+        score += 60.0
+        tags.append("buff")
+    if has_battle:
+        score += 40.0
+        tags.append("battle")
+        if min_hp_pct is not None and min_hp_pct < 60:
+            score -= 50.0
+            tags.append("low_hp_battle_penalty")
+    if has_escape:
+        esc_pts = 95.0 if (min_hp_pct is not None and min_hp_pct < escape_hp_threshold) else 10.0
+        score += esc_pts
+        tags.append("escape")
+
+    # Contextual disambiguation from title/body ONLY when option text has no tier match
+    if not tags:
+        ctx = f"{title} {body}".strip()
+        if ctx:
+            if _EVENT_RELIC_RE.search(ctx):
+                score += 50.0
+                tags.append("ctx:relic")
+            elif _EVENT_ITEM_RE.search(ctx):
+                score += 42.5
+                tags.append("ctx:item")
+            elif _EVENT_ORE_RE.search(ctx) and not _EVENT_SPEND_ORE_RE.search(ctx):
+                score += 37.5
+                tags.append("ctx:ore")
+            elif _is_positive_heal_text(ctx):
+                score += 55.0 if (min_hp_pct is not None and min_hp_pct < 70) else 35.0
+                tags.append("ctx:heal")
+            elif _EVENT_BUFF_RE.search(ctx):
+                score += 30.0
+                tags.append("ctx:buff")
+            elif _is_battle_text(ctx):
+                score += 20.0
+                if min_hp_pct is not None and min_hp_pct < 60:
+                    score -= 25.0
+                tags.append("ctx:battle")
+
+    if has_hp_sacrifice and min_hp_pct is not None and min_hp_pct < 65:
+        score -= 45.0
+        tags.append("hp_cost_penalty")
+    if has_spend_ore and ore is not None and ore < 100:
+        score -= 30.0
+        tags.append("low_ore_penalty")
+
+    return (round(score, 2), tags)
+
+
+def choose_event_option_from_decision(
+    event_decision: dict[str, Any],
+    event_cfg: EventConfig,
+    *,
+    min_hp_pct: int | None = None,
+    ore: int | None = None,
+    relic_count: int = 0,
+) -> tuple[str | None, str]:
+    """Select the best event option from bridge `event_decision`, returning `(text, reason)`."""
+    if not isinstance(event_decision, dict):
+        return (None, "no event_decision")
+
+    raw_opts = event_decision.get("options")
+    opt_texts: list[str] = []
+    if isinstance(raw_opts, list):
+        for opt in raw_opts:
+            if isinstance(opt, dict):
+                txt = str(opt.get("text") or "").strip()
+                if txt:
+                    opt_texts.append(txt)
+    if not opt_texts:
+        return (None, "no options")
+
+    title = str(event_decision.get("title") or "").strip()
+    body = str(event_decision.get("body") or "").strip()
+
+    # 1. Low-HP emergency override: heal > escape > safe non-combat
+    if min_hp_pct is not None and min_hp_pct < event_cfg.escape_hp_threshold:
+        for text in opt_texts:
+            if _is_positive_heal_text(text) and not _EVENT_HP_SACRIFICE_RE.search(text):
+                return (
+                    text,
+                    f"low HP ({min_hp_pct}% < {event_cfg.escape_hp_threshold}%): heal",
+                )
+        for text in opt_texts:
+            if _EVENT_ESCAPE_RE.search(text) or any(
+                term in text.lower() for term in _EVENT_ESCAPE_TERMS
+            ):
+                return (
+                    text,
+                    f"low HP ({min_hp_pct}% < {event_cfg.escape_hp_threshold}%): escape",
+                )
+        for text in opt_texts:
+            if not _is_battle_text(text) and not _EVENT_HP_SACRIFICE_RE.search(text):
+                return (
+                    text,
+                    f"low HP ({min_hp_pct}% < {event_cfg.escape_hp_threshold}%): non-combat",
+                )
+
+    # 2. Explicit user priority entries (treating non-leading 'Escape' as fallback)
+    has_fallback_escape = False
+    for idx, raw_prio in enumerate(event_cfg.priority):
+        pl = raw_prio.strip().lower()
+        if not pl:
+            continue
+        if pl == "escape":
+            if idx == 0:
+                for term in _EVENT_ESCAPE_TERMS:
+                    for text in opt_texts:
+                        if term in text.lower():
+                            return (text, f"explicit priority {raw_prio!r}")
+            else:
+                has_fallback_escape = True
+            continue
+        for text in opt_texts:
+            if pl in text.lower():
+                return (text, f"explicit priority {raw_prio!r}")
+
+    # 3. Semantic benefit scorer across all options
+    best_idx = 0
+    best_score = float("-inf")
+    best_tags: list[str] = []
+    for idx, text in enumerate(opt_texts):
+        sc, tags = _score_event_option(
+            text,
+            title=title,
+            body=body,
+            min_hp_pct=min_hp_pct,
+            ore=ore,
+            relic_count=relic_count,
+            escape_hp_threshold=event_cfg.escape_hp_threshold,
+        )
+        if sc > best_score:
+            best_score = sc
+            best_idx = idx
+            best_tags = tags
+
+    if best_score <= 10.0 and has_fallback_escape:
+        for term in _EVENT_ESCAPE_TERMS:
+            for text in opt_texts:
+                if term in text.lower():
+                    return (text, "fallback priority 'Escape'")
+
+    chosen = opt_texts[best_idx]
+    if best_tags:
+        return (chosen, f"semantic {', '.join(best_tags)} (score={best_score:g})")
+    return (chosen, "fallback first option")
 
 
 def _parse_shop_card(
@@ -547,6 +885,7 @@ def choose_support_action(
 __all__ = [
     "RouteNode",
     "choose_event_action",
+    "choose_event_option_from_decision",
     "choose_relic_card",
     "choose_route_node",
     "choose_shop_action",
@@ -554,4 +893,5 @@ __all__ = [
     "detect_route_nodes",
     "find_active_route_column",
     "read_lowest_squad_hp",
+    "score_route_reward_bonus",
 ]

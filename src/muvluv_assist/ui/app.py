@@ -164,10 +164,15 @@ _EXERCISE_DIFFICULTY_LABELS: dict[str, str] = {
 _ROUTE_LABELS: dict[str, str] = {
     "BATTLE": "Battle",
     "RISKY_BATTLE": "Risky Battle",
+    "DISASTER_BATTLE": "Disaster Battle",
     "SHOP": "Shop",
     "REST": "Rest",
     "EVENT": "Event",
     "SUPPORT": "Support",
+    "ITEM_SELECTION": "Item Selection",
+    "WORKSHOP": "Workshop",
+    "RANDOM": "Random",
+    "ESCAPE": "Escape",
     "BOSS_BATTLE": "Boss Battle",
 }
 _ROUTE_KEYS: dict[str, str] = {label: key for key, label in _ROUTE_LABELS.items()}

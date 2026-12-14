@@ -116,6 +116,8 @@ ACTIVE_RUN_BARRIER_NODES: frozenset[str] = frozenset(
         "MazeShop",
         "MazeTuneUp",
         "MazeSearchResults",
+        "MazeItemSelection",
+        "MazeWorkshop",
     }
 )
 
@@ -158,6 +160,8 @@ _CANONICAL_SCREEN_STATE_BY_NODE: dict[str, str] = {
     "MazeShop": "SHOP",
     "MazeTuneUp": "TUNE_UP",
     "MazeSearchResults": "SEARCH_RESULTS",
+    "MazeItemSelection": "SELECT_RELIC",
+    "MazeWorkshop": "SHOP",
 }
 
 
@@ -500,6 +504,20 @@ def _gameplay_nodes_and_edges() -> tuple[list[dict[str, Any]], list[dict[str, An
             "SEARCH_RESULTS",
             "screen",
             "MazeSearchResults",
+            "Maze",
+        ),
+        _make_node(
+            "MazeItemSelection",
+            "SELECT_RELIC",
+            "maze_phase",
+            "MazeItemSelection",
+            "Maze",
+        ),
+        _make_node(
+            "MazeWorkshop",
+            "SHOP",
+            "maze_phase",
+            "MazeWorkshop",
             "Maze",
         ),
     ]

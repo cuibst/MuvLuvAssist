@@ -25,6 +25,20 @@ VALID_SIM_TOWERS = (
 VALID_SIM_FORMATIONS = ("none", "attack", "defense", "balance")
 VALID_EXERCISE_DIFFICULTIES = ("highest", "normal", "hard", "expert", "legend", "endless")
 VALID_MAIN_QUEST_MODES = ("normal", "hard", "normal_then_hard", "hard_then_normal")
+VALID_MAZE_ROUTE_TYPES = (
+    "BATTLE",
+    "RISKY_BATTLE",
+    "DISASTER_BATTLE",
+    "SHOP",
+    "REST",
+    "EVENT",
+    "SUPPORT",
+    "ITEM_SELECTION",
+    "WORKSHOP",
+    "RANDOM",
+    "ESCAPE",
+    "BOSS_BATTLE",
+)
 
 
 def _default_tune_up_queue() -> list[TuneUpRule]:

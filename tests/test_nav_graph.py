@@ -73,7 +73,7 @@ def _make_logger(tmp_path: Path) -> AssistLogger:
 
 def test_load_default_graph_and_shortest_path_between_daily_hubs() -> None:
     graph = NavigationGraph.load_default()
-    assert len(graph.nodes) == 49
+    assert len(graph.nodes) == 51
     assert len(graph.edges) == 137
     assert isinstance(graph.nodes["Home"], NavNode)
     assert isinstance(graph.edges[0], NavEdge)
@@ -294,6 +294,8 @@ def test_screen_navigator_blocks_active_run_barriers_without_clicking(tmp_path: 
             ("Combat", ScreenState.COMBAT),
             ("MazeRouteSelection", ScreenState.SELECT_ROUTE),
             ("MazeRelicSelection", ScreenState.SELECT_RELIC),
+            ("MazeItemSelection", ScreenState.SELECT_RELIC),
+            ("MazeWorkshop", ScreenState.SHOP),
         ):
             assert barrier_node in ACTIVE_RUN_BARRIER_NODES
             loc = ResolvedLocation(

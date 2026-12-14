@@ -2847,6 +2847,24 @@
       "signature_paths": [],
       "buttons": []
     },
+    "MazeItemSelection": {
+      "node_id": "MazeItemSelection",
+      "screen_state": "SELECT_RELIC",
+      "kind": "maze_phase",
+      "nav_key": "MazeItemSelection",
+      "scene": "Maze",
+      "signature_paths": [],
+      "buttons": []
+    },
+    "MazeWorkshop": {
+      "node_id": "MazeWorkshop",
+      "screen_state": "SHOP",
+      "kind": "maze_phase",
+      "nav_key": "MazeWorkshop",
+      "scene": "Maze",
+      "signature_paths": [],
+      "buttons": []
+    },
     "PartyBuffDetailWindow": {
       "node_id": "PartyBuffDetailWindow",
       "screen_state": "QUEST_PREP",

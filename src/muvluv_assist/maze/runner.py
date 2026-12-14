@@ -18,6 +18,7 @@ from muvluv_assist.config import AppConfig, EventConfig
 from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.policies import (
     choose_event_action,
+    choose_event_option_from_decision,
     choose_relic_card,
     choose_route_node,
     choose_shop_action,
@@ -81,7 +82,9 @@ _ACTIVE_MAZE_PHASE_MAP: dict[str, ScreenState] = {
     "RouteSelection": ScreenState.SELECT_ROUTE,
     "Battle": ScreenState.COMBAT,
     "RelicSelection": ScreenState.SELECT_RELIC,
+    "ItemSelection": ScreenState.SELECT_RELIC,
     "Shop": ScreenState.SHOP,
+    "Workshop": ScreenState.SHOP,
     "EncounterDecision": ScreenState.EVENT,
     "EncounterOutcome": ScreenState.EVENT,
     "SearchResults": ScreenState.SEARCH_RESULTS,
@@ -693,8 +696,9 @@ class MazeRunner:
                 pass
         return self._relic_names_by_id.get(int(relic_id))
 
-    def _handle_select_relic(
+    def _handle_item_selection(
         self,
+        live_maze: dict[str, Any],
         bgr: np.ndarray | None,
         hwnd: int,
         client_size: tuple[int, int],
@@ -704,7 +708,124 @@ class MazeRunner:
         from muvluv_assist.maze.advisor import score_relic_text
         from muvluv_assist.vision.roi import RELIC_CARD_BOXES
 
+        ui_match = self._tick_ui_match
+        items = live_maze.get("item_selection")
+        if isinstance(items, list):
+            scored: list[tuple[tuple[int, float, int], int, str, int]] = []
+            for idx, opt in enumerate(items):
+                if not isinstance(opt, dict):
+                    continue
+                iname = str(opt.get("name") or "").strip()
+                idesc = str(opt.get("description") or "").strip()
+                raw_rank = opt.get("rarity_rank")
+                rank = (
+                    raw_rank
+                    if isinstance(raw_rank, int) and not isinstance(raw_rank, bool)
+                    else 0
+                )
+                kw_score, _ = score_relic_text(iname, idesc, rarity=max(1, rank))
+                scored.append(((rank, kw_score, -idx), idx, iname, rank))
+
+            if scored:
+                _, best_idx, best_name, best_rank = max(scored, key=lambda row: row[0])
+                clicked_item = False
+                if best_name and hasattr(self.input_ctrl, "click_button"):
+                    try:
+                        clicked_item = bool(
+                            self.input_ctrl.click_button("", text=best_name)
+                        )
+                    except OSError as exc:
+                        self.logger.debug(
+                            f"[Run #{self.run_num}] ItemSelection button click for {best_name!r} failed: {exc!r} -> retrying"
+                        )
+                        return "WAIT"
+
+                if clicked_item:
+                    if ui_match is not None:
+                        for confirm_key in ("next", "done"):
+                            if confirm_key in ui_match.buttons:
+                                self._click_ui_key(
+                                    hwnd, confirm_key, _NEXT_CTA_PT, client_size
+                                )
+                                break
+                        else:
+                            for raw_lbl in ("confirm", "select", "ok"):
+                                if raw_lbl in ui_match.raw_by_text:
+                                    try:
+                                        self.input_ctrl.click_button("", text=raw_lbl)
+                                    except OSError:
+                                        pass
+                                    break
+                    label = best_name or f"item_{best_idx + 1}"
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                        f"[MemoryDB/UI] ItemSelection -> {label} (rank={best_rank})"
+                    )
+                    return f"ItemSelection -> {label} (MemoryDB)"
+
+                if best_idx < len(RELIC_CARD_BOXES):
+                    xy = RELIC_CARD_BOXES[best_idx].center
+                    if not self._click(hwnd, xy, client_size):
+                        return "WAIT"
+                    label = best_name or f"card_{best_idx + 1}"
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                        f"[MemoryDB/Fallback] ItemSelection -> {label} (rank={best_rank})"
+                    )
+                    return f"ItemSelection -> {label} (fallback)"
+
+        if ui_match is not None:
+            for confirm_key in ("next", "done", "popup_close"):
+                if confirm_key in ui_match.buttons:
+                    clicked, btn_src = self._click_ui_key(
+                        hwnd, confirm_key, _NEXT_CTA_PT, client_size
+                    )
+                    if not clicked:
+                        return "WAIT"
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                        f"[{btn_src}] ItemSelection -> {confirm_key}"
+                    )
+                    return f"ItemSelection -> {confirm_key}"
+
+        frame_bgr = bgr if bgr is not None else (get_bgr() if get_bgr is not None else None)
+        if frame_bgr is not None and has_pink_cta_bottom_right(frame_bgr):
+            if not self._click(hwnd, _NEXT_CTA_PT, client_size):
+                return "WAIT"
+            return "ItemSelection -> Next"
+
+        if not self._click(hwnd, RELIC_CARD_BOXES[0].center, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] ItemSelection -> card 1 (fallback)"
+        )
+        return "ItemSelection -> card 1 (fallback)"
+
+    def _handle_select_relic(
+        self,
+        bgr: np.ndarray | None,
+        hwnd: int,
+        client_size: tuple[int, int],
+        *,
+        get_bgr: Callable[[], np.ndarray | None] | None = None,
+        location: ResolvedLocation | None = None,
+    ) -> str:
+        from muvluv_assist.maze.advisor import score_relic_text
+        from muvluv_assist.vision.roi import RELIC_CARD_BOXES
+
         live_maze = (self._tick_live_state or {}).get("maze") or {}
+        if (
+            (location is not None and location.node_id == "MazeItemSelection")
+            or (
+                self._tick_ui_match is not None
+                and self._tick_ui_match.node_id == "MazeItemSelection"
+            )
+            or str(live_maze.get("phase") or "") == "ItemSelection"
+        ):
+            return self._handle_item_selection(
+                live_maze, bgr, hwnd, client_size, get_bgr=get_bgr
+            )
+
         offered = live_maze.get("offered_relics")
         if isinstance(offered, list) and len(offered) == 3:
             # 1) Manual relic priority match (zero OCR)
@@ -802,7 +923,13 @@ class MazeRunner:
         ):
             opt0 = route_opts[0] if isinstance(route_opts[0], dict) else {}
             rtype = str(opt0.get("type") or "")
-            is_battle = rtype in ("Battle", "EliteBattle", "BossBattle", "DisasterBattle")
+            is_battle = rtype in (
+                "Battle",
+                "EliteBattle",
+                "RiskyBattle",
+                "DisasterBattle",
+                "BossBattle",
+            )
             if is_battle:
                 self._enforce_battle_pacing()
             clicked, btn_src = self._click_ui_key(
@@ -880,14 +1007,14 @@ class MazeRunner:
             )
             return f"Route select {chosen.node_type}"
 
-        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
+        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "DISASTER_BATTLE", "BOSS_BATTLE"):
             self._enforce_battle_pacing()
         clicked, btn_src = self._click_ui_key(
             hwnd, "select_route", ROUTE_SELECT_BTN_PT, client_size
         )
         if not clicked:
             return "WAIT"
-        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "BOSS_BATTLE"):
+        if chosen.node_type in ("BATTLE", "RISKY_BATTLE", "DISASTER_BATTLE", "BOSS_BATTLE"):
             self._last_battle_at = self._monotonic()
         self.logger.status(
             f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] [OCR/{btn_src}] "
@@ -925,6 +1052,15 @@ class MazeRunner:
                 escape_hp_threshold=self.cfg.event.escape_hp_threshold,
             )
 
+        live_ore = live_maze.get("ore")
+        effective_ore = (
+            live_ore
+            if isinstance(live_ore, int) and not isinstance(live_ore, bool)
+            else self.current_ore
+        )
+        live_relics = live_maze.get("relic_ids")
+        relic_count = len(live_relics) if isinstance(live_relics, list) else 0
+
         ev_dec = live_maze.get("event_decision")
         if (
             isinstance(ev_dec, dict)
@@ -932,42 +1068,13 @@ class MazeRunner:
             and ev_dec["options"]
             and hasattr(self.input_ctrl, "click_button")
         ):
-            opt_texts = [
-                str(opt.get("text") or "").strip()
-                for opt in ev_dec["options"]
-                if isinstance(opt, dict) and str(opt.get("text") or "").strip()
-            ]
-            chosen_text: str | None = None
-            for prio in event_cfg.priority:
-                pl = prio.strip().lower()
-                if not pl:
-                    continue
-                terms = (
-                    (
-                        "escape",
-                        "run away",
-                        "retreat",
-                        "flee",
-                        "leave",
-                        "ignore",
-                        "pass",
-                        "walk away",
-                    )
-                    if pl == "escape"
-                    else (pl,)
-                )
-                for term in terms:
-                    for text in opt_texts:
-                        if term in text.lower():
-                            chosen_text = text
-                            break
-                    if chosen_text is not None:
-                        break
-                if chosen_text is not None:
-                    break
-            if chosen_text is None and opt_texts:
-                chosen_text = opt_texts[0]
-
+            chosen_text, reason = choose_event_option_from_decision(
+                ev_dec,
+                self.cfg.event,
+                min_hp_pct=effective_min_hp,
+                ore=effective_ore,
+                relic_count=relic_count,
+            )
             if chosen_text is not None:
                 try:
                     clicked = bool(self.input_ctrl.click_button("", text=chosen_text))
@@ -977,9 +1084,10 @@ class MazeRunner:
                     )
                     return "WAIT"
                 if clicked:
+                    ev_title = str(ev_dec.get("title") or "Event").strip() or "Event"
                     self.logger.status(
                         f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
-                        f"[MemoryDB/UI] Event -> {chosen_text}"
+                        f"[MemoryDB/UI] Event ({ev_title}) -> {chosen_text} ({reason})"
                     )
                     return f"Event -> {chosen_text} (MemoryDB)"
 
@@ -1061,6 +1169,54 @@ class MazeRunner:
             return "Rest -> Rest"
         return "WAIT"
 
+    def _handle_workshop(
+        self,
+        hwnd: int,
+        client_size: tuple[int, int],
+    ) -> str:
+        ui_match = self._tick_ui_match
+        if ui_match is not None:
+            for exit_key in ("leave", "back", "popup_close", "done", "next"):
+                if exit_key in ui_match.buttons:
+                    clicked, btn_src = self._click_ui_key(
+                        hwnd, exit_key, SUPPORT_LEAVE_PT, client_size
+                    )
+                    if not clicked:
+                        return "WAIT"
+                    self.logger.status(
+                        f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                        f"[MemoryDB/{btn_src}] Workshop -> {exit_key}"
+                    )
+                    return f"Workshop -> {exit_key}"
+            for raw_txt in ("leave", "exit", "back", "close", "done", "cancel"):
+                if raw_txt in ui_match.raw_by_text:
+                    pt = ui_match.raw_by_text[raw_txt]
+                    if hasattr(self.input_ctrl, "click_button"):
+                        try:
+                            if self.input_ctrl.click_button("", pt, client_size, text=raw_txt):
+                                self.logger.status(
+                                    f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                                    f"[MemoryDB/UI] Workshop -> {raw_txt}"
+                                )
+                                return f"Workshop -> {raw_txt}"
+                        except OSError:
+                            return "WAIT"
+                    if self._click(hwnd, pt, client_size):
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                            f"[MemoryDB/UI] Workshop -> {raw_txt}"
+                        )
+                        return f"Workshop -> {raw_txt}"
+                    return "WAIT"
+
+        if not self._click(hwnd, SUPPORT_LEAVE_PT, client_size):
+            return "WAIT"
+        self.logger.status(
+            f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+            "[MemoryDB/Fallback] Workshop -> Leave"
+        )
+        return "Workshop -> Leave"
+
     def _handle_shop(
         self,
         obs: ScreenObservation,
@@ -1069,8 +1225,19 @@ class MazeRunner:
         client_size: tuple[int, int],
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
+        location: ResolvedLocation | None = None,
     ) -> str:
         live_maze = (self._tick_live_state or {}).get("maze") or {}
+        if (
+            (location is not None and location.node_id == "MazeWorkshop")
+            or (
+                self._tick_ui_match is not None
+                and self._tick_ui_match.node_id == "MazeWorkshop"
+            )
+            or str(live_maze.get("phase") or "") == "Workshop"
+        ):
+            return self._handle_workshop(hwnd, client_size)
+
         shop_opts = live_maze.get("shop_options")
 
         if not self.cfg.shop.enabled:
@@ -1769,7 +1936,7 @@ class MazeRunner:
             ),
             ScreenState.DEFEAT: lambda: self._handle_defeat(info.hwnd, client_size),
             ScreenState.SELECT_RELIC: lambda: self._handle_select_relic(
-                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+                bgr, info.hwnd, client_size, get_bgr=_ensure_bgr, location=location
             ),
             ScreenState.SELECT_ROUTE: lambda: self._handle_select_route(
                 bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
@@ -1781,7 +1948,7 @@ class MazeRunner:
                 bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
             ),
             ScreenState.SHOP: lambda: self._handle_shop(
-                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
+                obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr, location=location
             ),
             ScreenState.SUPPORT_TYPE: lambda: self._handle_support(
                 obs, bgr, info.hwnd, client_size, get_bgr=_ensure_bgr
