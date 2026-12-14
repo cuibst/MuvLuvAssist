@@ -24,6 +24,7 @@ VALID_SIM_TOWERS = (
 )
 VALID_SIM_FORMATIONS = ("none", "attack", "defense", "balance")
 VALID_EXERCISE_DIFFICULTIES = ("highest", "normal", "hard", "expert", "legend", "endless")
+VALID_MAIN_QUEST_MODES = ("normal", "hard", "normal_then_hard", "hard_then_normal")
 
 
 def _default_tune_up_queue() -> list[TuneUpRule]:
@@ -215,7 +216,20 @@ class DailyRoutineConfig:
     run_idle_mining: bool = True
     run_simulation: bool = True
     run_exercises: bool = True
+    run_main_quest: bool = False
     run_maze_dive: bool = False
+
+
+@dataclass
+class MainQuestConfig:
+    """Main Quest campaign progression mode configuration."""
+
+    mode: str = "normal"
+    auto_skip_combat: bool = True
+    auto_skip_scenario: bool = True
+    max_defeat_retries: int = 1
+    auto_formation: str = "none"
+    equip_memory: bool = True
 
 
 @dataclass
@@ -237,6 +251,7 @@ class AppConfig:
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
     extracurricular: ExtracurricularConfig = field(default_factory=ExtracurricularConfig)
     exercises: ExercisesConfig = field(default_factory=ExercisesConfig)
+    main_quest: MainQuestConfig = field(default_factory=MainQuestConfig)
     daily: DailyRoutineConfig = field(default_factory=DailyRoutineConfig)
 
 
@@ -383,6 +398,9 @@ def _build_config(merged: dict[str, Any]) -> AppConfig:
         exercises=_construct_dataclass(
             ExercisesConfig, _section_dict(merged, "exercises"), "exercises"
         ),
+        main_quest=_construct_dataclass(
+            MainQuestConfig, _section_dict(merged, "main_quest"), "main_quest"
+        ),
         daily=_construct_dataclass(
             DailyRoutineConfig, _section_dict(merged, "daily"), "daily"
         ),
@@ -466,6 +484,19 @@ def validate_config(cfg: AppConfig) -> None:
         )
     if cfg.exercises.max_defeat_retries < 0:
         raise ValueError("exercises.max_defeat_retries must be >= 0")
+
+    if cfg.main_quest.mode not in VALID_MAIN_QUEST_MODES:
+        raise ValueError(
+            f"Invalid main_quest.mode {cfg.main_quest.mode!r}; "
+            f"expected one of {VALID_MAIN_QUEST_MODES}"
+        )
+    if cfg.main_quest.auto_formation not in VALID_SIM_FORMATIONS:
+        raise ValueError(
+            f"Invalid main_quest.auto_formation {cfg.main_quest.auto_formation!r}; "
+            f"expected one of {VALID_SIM_FORMATIONS}"
+        )
+    if cfg.main_quest.max_defeat_retries < 0:
+        raise ValueError("main_quest.max_defeat_retries must be >= 0")
 
 
 def load_config(path: Path) -> AppConfig:

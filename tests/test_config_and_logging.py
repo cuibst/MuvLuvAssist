@@ -6,10 +6,12 @@ import pytest
 
 from muvluv_assist.config import (
     VALID_EXERCISE_DIFFICULTIES,
+    VALID_MAIN_QUEST_MODES,
     AppConfig,
     DailyRoutineConfig,
     ExercisesConfig,
     ExtracurricularConfig,
+    MainQuestConfig,
     SupportConfig,
     TuneUpRule,
     load_config,
@@ -266,4 +268,46 @@ def test_extracurricular_exercises_daily_config_defaults_and_validation(tmp_path
     bad_yaml.write_text("exercises:\n  difficulty: bogus\n", encoding="utf-8")
     with pytest.raises(ValueError, match="exercises.difficulty"):
         load_config(bad_yaml)
+
+
+def test_main_quest_config_defaults_roundtrip_and_validation(tmp_path):
+    assert VALID_MAIN_QUEST_MODES == (
+        "normal",
+        "hard",
+        "normal_then_hard",
+        "hard_then_normal",
+    )
+
+    cfg = AppConfig()
+    assert isinstance(cfg.main_quest, MainQuestConfig)
+    assert cfg.main_quest.mode == "normal"
+    assert cfg.main_quest.auto_skip_combat is True
+    assert cfg.main_quest.auto_skip_scenario is True
+    assert cfg.main_quest.max_defeat_retries == 1
+    assert cfg.main_quest.auto_formation == "none"
+    assert cfg.main_quest.equip_memory is True
+    assert cfg.daily.run_main_quest is False
+
+    cfg.main_quest.mode = "normal_then_hard"
+    cfg.main_quest.auto_skip_combat = False
+    cfg.main_quest.auto_skip_scenario = False
+    cfg.main_quest.max_defeat_retries = 3
+    cfg.main_quest.auto_formation = "balance"
+    cfg.main_quest.equip_memory = False
+    cfg.daily.run_main_quest = True
+
+    saved_path = tmp_path / "mq_roundtrip.yaml"
+    save_config(cfg, saved_path)
+    reloaded = load_config(saved_path)
+    assert reloaded.main_quest == cfg.main_quest
+    assert reloaded.daily.run_main_quest is True
+
+    with pytest.raises(ValueError, match="main_quest.mode"):
+        validate_config(AppConfig(main_quest=MainQuestConfig(mode="nightmare")))
+
+    with pytest.raises(ValueError, match="main_quest.auto_formation"):
+        validate_config(AppConfig(main_quest=MainQuestConfig(auto_formation="speed")))
+
+    with pytest.raises(ValueError, match="main_quest.max_defeat_retries"):
+        validate_config(AppConfig(main_quest=MainQuestConfig(max_defeat_retries=-1)))
 
