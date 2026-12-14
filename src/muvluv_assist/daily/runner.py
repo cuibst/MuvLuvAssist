@@ -11,6 +11,7 @@ from muvluv_assist.activities.runner import ExtracurricularRunner
 from muvluv_assist.config import AppConfig
 from muvluv_assist.exercises.runner import ExercisesRunner
 from muvluv_assist.logging_setup import AssistLogger
+from muvluv_assist.main_quest.runner import MainQuestRunner
 from muvluv_assist.maze.runner import (
     MazeRunner,
     make_win32_hotkey_checker,
@@ -361,13 +362,24 @@ class DailyRoutineRunner:
                         max_steps_per_phase=max_steps_per_phase,
                     )
 
+            if not self._is_cancelled() and self.cfg.daily.run_main_quest:
+                if self.completed_phases:
+                    self._return_to_hub()
+                if not self._is_cancelled():
+                    results["main_quest"] = self._run_phase(
+                        "main_quest",
+                        "Phase 4: Starting Main Quest",
+                        MainQuestRunner,
+                        max_steps_per_phase=max_steps_per_phase,
+                    )
+
             if not self._is_cancelled() and self.cfg.daily.run_maze_dive:
                 if self.completed_phases:
                     self._return_to_hub()
                 if not self._is_cancelled():
                     results["maze_dive"] = self._run_phase(
                         "maze_dive",
-                        "Phase 4: Starting Maze Dive",
+                        "Phase 5: Starting Maze Dive",
                         MazeRunner,
                         max_steps_per_phase=max_steps_per_phase,
                         use_run_loop=True,

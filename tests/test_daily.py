@@ -865,3 +865,139 @@ def test_daily_routine_aborts_on_blocked_active_run_and_preserves_headless_mocks
         assert summary2["phases"] == ["extracurricular", "exercises"]
     finally:
         logger2.close()
+
+
+def test_daily_routine_optional_main_quest_phase_and_cancellation(
+    tmp_path: Path, ocr_engine: OcrEngine, monkeypatch
+):
+    call_order: list[str] = []
+
+    class FakeEx:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run(self, *, max_steps=None):
+            call_order.append("exercises")
+            self.stopped = True
+            return 1
+
+    class FakeMQ:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run(self, *, max_steps=None):
+            call_order.append("main_quest")
+            self.stopped = True
+            return 2
+
+    class FakeMaze:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run_loop(self, max_steps=None):
+            call_order.append("maze_dive")
+            return 1
+
+    monkeypatch.setattr("muvluv_assist.daily.runner.ExercisesRunner", FakeEx)
+    monkeypatch.setattr("muvluv_assist.daily.runner.MainQuestRunner", FakeMQ)
+    monkeypatch.setattr("muvluv_assist.daily.runner.MazeRunner", FakeMaze)
+
+    # 1. Opt-in disabled (default) -> MainQuest skipped
+    cfg_off = AppConfig(
+        daily=DailyRoutineConfig(
+            run_extracurricular=False,
+            run_idle_mining=False,
+            run_simulation=False,
+            run_exercises=True,
+            run_main_quest=False,
+            run_maze_dive=True,
+        )
+    )
+    logger_off = AssistLogger(tmp_path / "logs_mq_off")
+    try:
+        r_off = DailyRoutineRunner(
+            cfg_off,
+            FakeWindowController([]),
+            RecordingInput(),
+            ocr_engine,
+            logger_off,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        s_off = r_off.run()
+        assert call_order == ["exercises", "maze_dive"]
+        assert s_off["phases"] == ["exercises", "maze_dive"]
+        assert "main_quest" not in s_off
+    finally:
+        logger_off.close()
+
+    # 2. Opt-in enabled -> runs after exercises, before maze_dive
+    call_order.clear()
+    cfg_on = AppConfig(
+        daily=DailyRoutineConfig(
+            run_extracurricular=False,
+            run_idle_mining=False,
+            run_simulation=False,
+            run_exercises=True,
+            run_main_quest=True,
+            run_maze_dive=True,
+        )
+    )
+    logger_on = AssistLogger(tmp_path / "logs_mq_on")
+    try:
+        r_on = DailyRoutineRunner(
+            cfg_on,
+            FakeWindowController([]),
+            RecordingInput(),
+            ocr_engine,
+            logger_on,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        s_on = r_on.run()
+        assert call_order == ["exercises", "main_quest", "maze_dive"]
+        assert s_on["phases"] == ["exercises", "main_quest", "maze_dive"]
+        assert s_on["main_quest"] == 2
+        assert s_on["cancelled"] is False
+    finally:
+        logger_on.close()
+
+    # 3. Cancellation during MainQuest halts MazeDive
+    call_order.clear()
+    runner_ref: list[DailyRoutineRunner] = []
+
+    class CancelMQ:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+
+        def run(self, *, max_steps=None):
+            call_order.append("main_quest")
+            runner_ref[0].request_stop()
+            return 0
+
+    class ShouldNotRunMaze:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("MazeRunner must not launch after MainQuest cancel")
+
+    monkeypatch.setattr("muvluv_assist.daily.runner.MainQuestRunner", CancelMQ)
+    monkeypatch.setattr("muvluv_assist.daily.runner.MazeRunner", ShouldNotRunMaze)
+
+    logger_cancel = AssistLogger(tmp_path / "logs_mq_cancel")
+    try:
+        r_cancel = DailyRoutineRunner(
+            cfg_on,
+            FakeWindowController([]),
+            RecordingInput(),
+            ocr_engine,
+            logger_cancel,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        runner_ref.append(r_cancel)
+        s_cancel = r_cancel.run()
+        assert call_order == ["exercises", "main_quest"]
+        assert s_cancel["cancelled"] is True
+        assert s_cancel["phases"] == ["exercises"]
+    finally:
+        logger_cancel.close()
+
