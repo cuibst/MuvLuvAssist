@@ -73,8 +73,8 @@ def _make_logger(tmp_path: Path) -> AssistLogger:
 
 def test_load_default_graph_and_shortest_path_between_daily_hubs() -> None:
     graph = NavigationGraph.load_default()
-    assert len(graph.nodes) == 48
-    assert len(graph.edges) == 135
+    assert len(graph.nodes) == 49
+    assert len(graph.edges) == 137
     assert isinstance(graph.nodes["Home"], NavNode)
     assert isinstance(graph.edges[0], NavEdge)
 
@@ -672,3 +672,36 @@ def test_screen_navigator_prefers_exact_edge_button_path_over_generic_role(tmp_p
         assert fb_pt == (1140, 940)
     finally:
         logger.close()
+
+
+def test_main_quest_and_scenario_graph_edges() -> None:
+    graph = NavigationGraph.load_default()
+
+    path_to_mq = graph.shortest_path("Home", "MainQuest")
+    assert path_to_mq is not None
+    assert [(e.src, e.dst, e.role) for e in path_to_mq] == [
+        ("Home", "QuestTop", "quest_tab"),
+        ("QuestTop", "MainQuest", "quest_main"),
+    ]
+
+    path_back = graph.shortest_path("MainQuest", "QuestTop")
+    assert path_back is not None
+    assert [(e.src, e.dst, e.role) for e in path_back] == [
+        ("MainQuest", "QuestTop", "back"),
+    ]
+
+    path_home = graph.shortest_path("MainQuest", "Home")
+    assert path_home is not None
+    assert [(e.src, e.dst, e.role) for e in path_home] == [
+        ("MainQuest", "Home", "home_header"),
+    ]
+
+    assert "Scenario" in graph.nodes
+    scenario_node = graph.nodes["Scenario"]
+    assert scenario_node.screen_state == ScreenState.OUTSIDE_MAZE
+    assert scenario_node.nav_key == "GameUi/Scenario"
+
+    mq_out = {(e.dst, e.role) for e in graph.edges if e.src == "MainQuest"}
+    assert ("QuestPreparation", "main_quest_start") in mq_out
+    assert ("Scenario", "main_quest_start") in mq_out
+    assert ("QuestTop", "quest_tab") not in mq_out

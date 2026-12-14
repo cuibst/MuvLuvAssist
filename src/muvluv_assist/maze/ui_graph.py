@@ -36,7 +36,7 @@ _NON_BATTLE_SKIP_TOKENS: tuple[str, ...] = (
     "dialogue",
 )
 _NON_BATTLE_SKIP_NODES: frozenset[str] = frozenset(
-    {"Episode", "Gacha", "IdleActivityWindow", "Home", "QuestTop"}
+    {"Episode", "Gacha", "IdleActivityWindow", "Home", "QuestTop", "Scenario"}
 )
 _NON_VOLUNTEER_TOKENS: tuple[str, ...] = ("mission", "present", "mail", "gift")
 _NON_VOLUNTEER_NODES: frozenset[str] = frozenset({"Mission", "EventMission", "PresentBox"})
@@ -46,6 +46,7 @@ _NODE_TO_SCREEN_STATE: dict[str, ScreenState] = {
     "Home": ScreenState.OUTSIDE_MAZE,
     "QuestTop": ScreenState.OUTSIDE_MAZE,
     "MainQuest": ScreenState.OUTSIDE_MAZE,
+    "Scenario": ScreenState.OUTSIDE_MAZE,
     "Episode": ScreenState.OUTSIDE_MAZE,
     "Friend": ScreenState.OUTSIDE_MAZE,
     "Gacha": ScreenState.OUTSIDE_MAZE,
@@ -147,6 +148,8 @@ class _UiContext:
     has_exercises_ui: bool
     has_maze_mode_window: bool
     has_outcome_container: bool
+    has_main_quest_ui: bool
+    has_scenario_ui: bool
 
 
 def _parse_int_text(txt: str) -> int | None:
@@ -213,6 +216,8 @@ def _extract_entries_and_context(
     has_exercises_ui = False
     has_maze_mode_window = False
     has_outcome_container = False
+    has_main_quest_ui = False
+    has_scenario_ui = False
 
     scale_x = 1.0
     scale_y = 1.0
@@ -268,6 +273,20 @@ def _extract_entries_and_context(
             "scale button variant ranking",
         ):
             has_exercises_ui = True
+        if (
+            "scale button variant mainqueststandby" in path
+            or "change difficulity button container" in path
+            or "normalmapcomponent" in path
+            or "hardmapcomponent" in path
+            or "hardrankingbutton" in path
+        ):
+            has_main_quest_ui = True
+        if (
+            "gameui/scenario/" in path
+            or "menu/menubuttons/container/skipbutton" in path
+            or "ui/choce/container/choiceelement" in path
+        ):
+            has_scenario_ui = True
 
     # Volunteer, VolunteerBulk, IdleActivity, AutoParty, and MazeTopWindow all contain
     # ModalFrame / DialogCloseButton nodes; never classify them as PROMO_POPUP
@@ -290,6 +309,8 @@ def _extract_entries_and_context(
         has_exercises_ui=has_exercises_ui,
         has_maze_mode_window=has_maze_mode_window,
         has_outcome_container=has_outcome_container,
+        has_main_quest_ui=has_main_quest_ui,
+        has_scenario_ui=has_scenario_ui,
     )
     return entries, ctx
 
@@ -350,6 +371,11 @@ def resolve_ui_graph(
     volunteer_cards_count = 0
     volunteer_refresh_cost: int | None = None
     idle_time_saving_cost: int | None = None
+    is_scenario_ctx = norm_active_node == "Scenario" or ctx.has_scenario_ui
+    scenario_choices: list[tuple[int, int, int, str]] = []
+    has_mq_hard_marker = False
+    has_mq_normal_marker = False
+    mq_standby_txt: str | None = None
 
     for x, y, txt, name, path, raw_path in entries:
         if txt and txt not in by_text:
@@ -364,6 +390,11 @@ def resolve_ui_graph(
             "volunteerwindow" in path or "volunteerscrollview" in path
         )
         is_idle_btn = "idleactivitywindow" in path or "idleactivitymodalframe" in path
+
+        if "hardbattle/hardrankingbutton" in path or "mapcontainer/hardmapcomponent" in path:
+            has_mq_hard_marker = True
+        if "mapcontainer/normalmapcomponent" in path or "iconbase variant next reward" in path:
+            has_mq_normal_marker = True
 
         if name in _SIM_TOWER_BUTTON_NAMES:
             tower_key = _SIM_TOWER_BUTTON_NAMES[name]
@@ -408,6 +439,34 @@ def resolve_ui_graph(
             _setdefault_btn("quest_extracurricular", (x, y), raw_path)
         elif name == "tacticexercises" or "questtop/container/tacticexercises" in path:
             _setdefault_btn("quest_exercises", (x, y), raw_path)
+        elif name == "mainquest" or "questtop/container/mainquest" in path:
+            _setdefault_btn("quest_main", (x, y), raw_path)
+        elif (
+            "scale button variant mainqueststandby" in name
+            or "scale button variant mainqueststandby" in path
+        ):
+            _setdefault_btn("main_quest_start", (x, y), raw_path)
+            if mq_standby_txt is None:
+                mq_standby_txt = txt
+        elif (
+            "scale button variant change difficulty" in name
+            or "change difficulity button container" in path
+        ):
+            _setdefault_btn("main_quest_difficulty", (x, y), raw_path)
+        elif (
+            "scale button variant home" in name
+            or "homebuttonconatiner/scale button variant home" in path
+        ):
+            _setdefault_btn("home_header", (x, y), raw_path)
+        elif is_scenario_ctx and "righttop/menu/container/menubutton" in path:
+            _setdefault_btn("scenario_menu", (x, y), raw_path)
+        elif is_scenario_ctx and (
+            "menu/menubuttons/container/skipbutton" in path or name == "skipbutton"
+        ):
+            _setdefault_btn("scenario_skip", (x, y), raw_path)
+        elif "ui/choce/container/choiceelement" in path:
+            choice_rank = 0 if name == "choiceelement" else 1
+            scenario_choices.append((choice_rank, y, x, raw_path))
         elif (
             name == "idleactivitybutton variant"
             or "idleactivitybuttoncontainer/idleactivitybutton" in path
@@ -481,6 +540,8 @@ def resolve_ui_graph(
             _setdefault_btn("prepare", (x, y), raw_path)
         elif "navigation hud/skip button" in path or (
             (txt == "skip" or name == "skip button")
+            and "menu/menubuttons/container/skipbutton" not in path
+            and not is_scenario_ctx
             and not any(tok in path for tok in _NON_BATTLE_SKIP_TOKENS)
             and norm_active_node not in _NON_BATTLE_SKIP_NODES
         ):
@@ -536,6 +597,11 @@ def resolve_ui_graph(
         ):
             _setdefault_btn("arrow_right", (x, y), raw_path)
 
+    if scenario_choices:
+        scenario_choices.sort(key=lambda item: (item[0], item[1]))
+        _rank, cy, cx, c_path = scenario_choices[0]
+        _set_btn("scenario_choice", (cx, cy), c_path)
+
     if "close_x" in mapped:
         close_pt = mapped["close_x"]
         close_path = button_paths.get("close_x", "")
@@ -559,6 +625,15 @@ def resolve_ui_graph(
         metadata["volunteer_refresh_cost"] = volunteer_refresh_cost
     if idle_time_saving_cost is not None:
         metadata["idle_time_saving_cost"] = idle_time_saving_cost
+    if norm_active_node == "MainQuest" or ctx.has_main_quest_ui:
+        if has_mq_hard_marker:
+            metadata["main_quest_difficulty"] = "hard"
+        elif has_mq_normal_marker:
+            metadata["main_quest_difficulty"] = "normal"
+        if mq_standby_txt is not None:
+            metadata["main_quest_action"] = (
+                "play_scenario" if "scenario" in mq_standby_txt else "start_quest"
+            )
 
     in_battle = bool((state_payload or {}).get("in_battle", False))
     active_screen = str(ui_payload.get("active_screen") or "").lower()
@@ -719,9 +794,16 @@ def resolve_ui_graph(
     elif "skip" in mapped or ((in_battle or active_screen == "battle") and not outcome):
         inferred_state = ScreenState.COMBAT
         inferred_node_id = "Combat"
+    elif ctx.has_scenario_ui:
+        inferred_state = ScreenState.OUTSIDE_MAZE
+        inferred_node_id = "Scenario"
+    elif ctx.has_main_quest_ui:
+        inferred_state = ScreenState.OUTSIDE_MAZE
+        inferred_node_id = "MainQuest"
     elif (
         "quest_extracurricular" in mapped
         or "quest_exercises" in mapped
+        or "quest_main" in mapped
         or "home_idle_activity" in mapped
         or "simulate_battle" in mapped
         or "maze_dive" in mapped
@@ -734,6 +816,7 @@ def resolve_ui_graph(
         elif (
             "quest_extracurricular" in mapped
             or "quest_exercises" in mapped
+            or "quest_main" in mapped
             or "simulate_battle" in mapped
             or "maze_dive" in mapped
             or active_screen == "questtop"

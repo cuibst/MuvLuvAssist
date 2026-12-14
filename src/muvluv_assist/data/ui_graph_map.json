@@ -457,7 +457,7 @@
           "canvas_order": 10
         },
         {
-          "role": "",
+          "role": "quest_main",
           "name": "MainQuest",
           "path": "GameUi/QuestTop/Container/MainQuest/MainQuest",
           "text": "Ch4-110-2",
@@ -601,7 +601,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -1860,7 +1860,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -2509,7 +2509,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -3250,7 +3250,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -4814,7 +4814,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -5309,7 +5309,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -5354,7 +5354,7 @@
           "canvas_order": 10
         },
         {
-          "role": "",
+          "role": "main_quest_difficulty",
           "name": "Scale Button Variant Change Difficulty",
           "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
           "text": "Difficulty",
@@ -6118,7 +6118,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -6363,7 +6363,7 @@
       ],
       "buttons": [
         {
-          "role": "",
+          "role": "main_quest_difficulty",
           "name": "Scale Button Variant Change Difficulty",
           "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
           "text": "Difficulty",
@@ -6399,7 +6399,7 @@
           "canvas_order": 10
         },
         {
-          "role": "",
+          "role": "main_quest_start",
           "name": "Scale Button Variant MainQuestStandby",
           "path": "MiddleDown/ButtonContainer/ButtonContainer/Scale Button Variant MainQuestStandby",
           "text": "Start Quest",
@@ -6462,7 +6462,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -7202,7 +7202,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -7711,7 +7711,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -8128,7 +8128,7 @@
           "canvas_order": 10
         },
         {
-          "role": "",
+          "role": "main_quest_difficulty",
           "name": "Scale Button Variant Change Difficulty",
           "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
           "text": "Difficulty",
@@ -8209,7 +8209,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -8397,7 +8397,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -8661,7 +8661,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -9218,7 +9218,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -9471,7 +9471,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -9731,7 +9731,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -10036,7 +10036,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -10602,7 +10602,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -10934,7 +10934,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -11283,7 +11283,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -12317,7 +12317,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -12658,7 +12658,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -12947,7 +12947,7 @@
           "canvas_order": 11
         },
         {
-          "role": "",
+          "role": "home_header",
           "name": "Scale Button Variant Home",
           "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
           "text": "",
@@ -12998,6 +12998,47 @@
           "text": "Ch3-1",
           "x": 1225,
           "y": 773,
+          "canvas_order": 10
+        }
+      ]
+    },
+    "Scenario": {
+      "node_id": "Scenario",
+      "screen_state": "OUTSIDE_MAZE",
+      "kind": "screen",
+      "nav_key": "GameUi/Scenario",
+      "scene": "Home",
+      "signature_paths": [
+        "SafeArea/GameUi/Scenario/UI/FrameSkipButton",
+        "Foreground Canvas/SafeArea/GameUi/Scenario/ScreenButton",
+        "RightTop/Menu/Container/MenuButton"
+      ],
+      "buttons": [
+        {
+          "role": "scenario_menu",
+          "name": "MenuButton",
+          "path": "RightTop/Menu/Container/MenuButton",
+          "text": "",
+          "x": 1860,
+          "y": 60,
+          "canvas_order": 10
+        },
+        {
+          "role": "scenario_skip",
+          "name": "SkipButton",
+          "path": "Menu/MenuButtons/Container/SkipButton",
+          "text": "Skip",
+          "x": 1297,
+          "y": 60,
+          "canvas_order": 10
+        },
+        {
+          "role": "scenario_choice",
+          "name": "ChoiceElement",
+          "path": "UI/Choce/Container/ChoiceElement",
+          "text": "",
+          "x": 1442,
+          "y": 448,
           "canvas_order": 10
         }
       ]
@@ -13727,7 +13768,7 @@
     {
       "from": "MainQuest",
       "to": "QuestPreparation",
-      "role": "scale_button_variant_mainqueststandby",
+      "role": "main_quest_start",
       "button_path": "MiddleDown/ButtonContainer/ButtonContainer/Scale Button Variant MainQuestStandby",
       "fallback_xy": [
         1675,
@@ -14446,7 +14487,7 @@
     },
     {
       "from": "MainQuest",
-      "to": "Home",
+      "to": "QuestTop",
       "role": "back",
       "button_path": "HeaderUi/LeftTop/Title/BackButton",
       "fallback_xy": [
@@ -14455,18 +14496,6 @@
       ],
       "cost": 1,
       "kind": "back"
-    },
-    {
-      "from": "MainQuest",
-      "to": "QuestTop",
-      "role": "quest_tab",
-      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-      "fallback_xy": [
-        1147,
-        946
-      ],
-      "cost": 1,
-      "kind": "tab"
     },
     {
       "from": "EventMission",
@@ -14623,6 +14652,42 @@
       ],
       "cost": 1,
       "kind": "back"
+    },
+    {
+      "from": "QuestTop",
+      "to": "MainQuest",
+      "role": "quest_main",
+      "button_path": "GameUi/QuestTop/Container/MainQuest/MainQuest",
+      "fallback_xy": [
+        1298,
+        318
+      ],
+      "cost": 1,
+      "kind": "forward"
+    },
+    {
+      "from": "MainQuest",
+      "to": "Home",
+      "role": "home_header",
+      "button_path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+      "fallback_xy": [
+        1652,
+        51
+      ],
+      "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "MainQuest",
+      "to": "Scenario",
+      "role": "main_quest_start",
+      "button_path": "MiddleDown/ButtonContainer/ButtonContainer/Scale Button Variant MainQuestStandby",
+      "fallback_xy": [
+        1675,
+        944
+      ],
+      "cost": 2,
+      "kind": "forward"
     }
   ]
 }

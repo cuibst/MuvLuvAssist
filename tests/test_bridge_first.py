@@ -2485,3 +2485,193 @@ def test_ui_graph_scopes_skip_volunteer_retry_and_close_buttons():
     assert reward_match.node_id == "RewardModalWindow"
 
 
+def test_ui_graph_main_quest_difficulty_and_action_metadata() -> None:
+    quest_top_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "QuestTop"},
+        "buttons": [
+            {
+                "name": "MainQuest",
+                "path": "GameUi/QuestTop/Container/MainQuest/MainQuest",
+                "text": "Ch4-110-2",
+                "x": 1298,
+                "y": 320,
+                "canvas_order": 10,
+            }
+        ],
+    }
+    qt_match = resolve_ui_graph(quest_top_ui)
+    assert qt_match.buttons["quest_main"] == (1298, 320)
+
+    normal_ui = {
+        "ok": True,
+        "nav": None,
+        "buttons": [
+            {
+                "name": "Scale Button Variant Change Difficulty",
+                "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
+                "text": "Difficulty",
+                "x": 1712,
+                "y": 779,
+                "canvas_order": 10,
+            },
+            {
+                "name": "RightArrow",
+                "path": "MapContainer/NormalMapComponent/Arrows/RightArrow",
+                "text": "",
+                "x": 1480,
+                "y": 919,
+                "canvas_order": 10,
+            },
+            {
+                "name": "Scale Button Variant MainQuestStandby",
+                "path": "MiddleDown/ButtonContainer/ButtonContainer/Scale Button Variant MainQuestStandby",
+                "text": "Start Quest",
+                "x": 1675,
+                "y": 944,
+                "canvas_order": 10,
+            },
+            {
+                "name": "Scale Button Variant Home",
+                "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+                "text": "",
+                "x": 1652,
+                "y": 51,
+                "canvas_order": 11,
+            },
+        ],
+    }
+    m_normal = resolve_ui_graph(normal_ui)
+    assert m_normal.state == ScreenState.OUTSIDE_MAZE
+    assert m_normal.node_id == "MainQuest"
+    assert m_normal.buttons["main_quest_start"] == (1675, 944)
+    assert m_normal.buttons["main_quest_difficulty"] == (1712, 779)
+    assert m_normal.buttons["home_header"] == (1652, 51)
+    assert m_normal.metadata["main_quest_difficulty"] == "normal"
+    assert m_normal.metadata["main_quest_action"] == "start_quest"
+
+    hard_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/MainQuest"},
+        "buttons": [
+            {
+                "name": "Scale Button Variant Change Difficulty",
+                "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
+                "text": "Difficulty",
+                "x": 1712,
+                "y": 779,
+                "canvas_order": 10,
+            },
+            {
+                "name": "HardRankingButton",
+                "path": "HardBattle/HardRankingButton",
+                "text": "",
+                "x": 1600,
+                "y": 200,
+                "canvas_order": 10,
+            },
+            {
+                "name": "Scale Button Variant MainQuestStandby",
+                "path": "MiddleDown/ButtonContainer/ButtonContainer/Scale Button Variant MainQuestStandby",
+                "text": "Play Scenario",
+                "x": 1675,
+                "y": 944,
+                "canvas_order": 10,
+            },
+        ],
+    }
+    m_hard = resolve_ui_graph(hard_ui)
+    assert m_hard.state == ScreenState.OUTSIDE_MAZE
+    assert m_hard.node_id == "MainQuest"
+    assert m_hard.metadata["main_quest_difficulty"] == "hard"
+    assert m_hard.metadata["main_quest_action"] == "play_scenario"
+
+    mid_swap_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/MainQuest"},
+        "buttons": [
+            {
+                "name": "Scale Button Variant Change Difficulty",
+                "path": "CenterBottom/Buttons/Change Difficulity Button Container/Scale Button Variant Change Difficulty",
+                "text": "Difficulty",
+                "x": 1712,
+                "y": 779,
+                "canvas_order": 10,
+            },
+        ],
+    }
+    m_swap = resolve_ui_graph(mid_swap_ui)
+    assert m_swap.state == ScreenState.OUTSIDE_MAZE
+    assert m_swap.node_id == "MainQuest"
+    assert "main_quest_difficulty" not in m_swap.metadata
+
+
+def test_ui_graph_scenario_isolation_and_roles() -> None:
+    scenario_ui = {
+        "ok": True,
+        "nav": None,
+        "buttons": [
+            {
+                "name": "MenuButton",
+                "path": "RightTop/Menu/Container/MenuButton",
+                "text": "",
+                "x": 1860,
+                "y": 60,
+                "canvas_order": 10,
+            },
+            {
+                "name": "SkipButton",
+                "path": "Menu/MenuButtons/Container/SkipButton",
+                "text": "Skip",
+                "x": 1297,
+                "y": 60,
+                "canvas_order": 10,
+            },
+            {
+                "name": "ChoiceElement2",
+                "path": "UI/Choce/Container/ChoiceElement2",
+                "text": "Option B",
+                "x": 1442,
+                "y": 560,
+                "canvas_order": 10,
+            },
+            {
+                "name": "ChoiceElement",
+                "path": "UI/Choce/Container/ChoiceElement",
+                "text": "Option A",
+                "x": 1442,
+                "y": 448,
+                "canvas_order": 10,
+            },
+        ],
+    }
+    m_scen = resolve_ui_graph(scenario_ui)
+    assert m_scen.state == ScreenState.OUTSIDE_MAZE
+    assert m_scen.node_id == "Scenario"
+    assert m_scen.buttons["scenario_menu"] == (1860, 60)
+    assert m_scen.buttons["scenario_skip"] == (1297, 60)
+    assert m_scen.buttons["scenario_choice"] == (1442, 448)
+    assert "skip" not in m_scen.buttons
+
+    scenario_nav_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/Scenario"},
+        "buttons": [
+            {
+                "name": "SkipButton",
+                "path": "Menu/MenuButtons/Container/SkipButton",
+                "text": "Skip",
+                "x": 1297,
+                "y": 60,
+                "canvas_order": 10,
+            }
+        ],
+    }
+    m_scen_nav = resolve_ui_graph(scenario_nav_ui)
+    assert m_scen_nav.state == ScreenState.OUTSIDE_MAZE
+    assert m_scen_nav.node_id == "Scenario"
+    assert m_scen_nav.buttons["scenario_skip"] == (1297, 60)
+    assert "skip" not in m_scen_nav.buttons
+
+
+
