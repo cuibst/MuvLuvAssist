@@ -1602,6 +1602,60 @@ public class BridgeBehaviour : MonoBehaviour
                             var routePhase = st.PhaseData.TryCast<Assets.Api.Client.RouteSelectionPhaseData>();
                             if (routePhase != null && routePhase.Options != null)
                             {
+                                var cardByOptionId = new Dictionary<int, (int? x, int? y, string path, bool isSelected, string cardName)>();
+                                try
+                                {
+                                    var cards = UnityEngine.Object.FindObjectsOfType<Assets.GameUi.Maze.RouteSelection.Card.RouteMapCardComponent>(false);
+                                    if (cards != null)
+                                    {
+                                        int screenW = Screen.width;
+                                        int screenH = Screen.height;
+                                        var corners = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
+                                        for (int c = 0; c < cards.Length; c++)
+                                        {
+                                            try
+                                            {
+                                                var card = cards[c];
+                                                if (card == null || !card.gameObject.activeInHierarchy || card.Args == null || !card.Args.IsNextStep)
+                                                    continue;
+                                                int optId = card.Args.OptionId;
+                                                bool isSel = card.Args.IsSelect;
+                                                string cName = card.Args.Name ?? "";
+                                                int? cx = null;
+                                                int? cy = null;
+                                                string bPath = null;
+                                                var btn = card.Button;
+                                                if (btn != null && btn.gameObject.activeInHierarchy && btn.isActiveAndEnabled && btn.interactable)
+                                                {
+                                                    var rt = btn.GetComponent<RectTransform>();
+                                                    if (rt != null)
+                                                    {
+                                                        var canvas = btn.GetComponentInParent<Canvas>();
+                                                        Camera cam = null;
+                                                        if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                                                            cam = canvas.worldCamera;
+
+                                                        rt.GetWorldCorners(corners);
+                                                        Vector3 mid = (corners[0] + corners[2]) * 0.5f;
+                                                        Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
+                                                        int px = Mathf.RoundToInt(sp.x);
+                                                        int py = screenH - Mathf.RoundToInt(sp.y);
+                                                        if (px >= 0 && py >= 0 && px <= screenW && py <= screenH)
+                                                        {
+                                                            cx = px;
+                                                            cy = py;
+                                                        }
+                                                    }
+                                                    bPath = BuildHierarchyPath(btn.transform, 4);
+                                                }
+                                                cardByOptionId[optId] = (cx, cy, bPath, isSel, cName);
+                                            }
+                                            catch { }
+                                        }
+                                    }
+                                }
+                                catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.routePhase.cards: " + ex.Message); }
+
                                 for (int i = 0; i < routePhase.Options.Length; i++)
                                 {
                                     var opt = routePhase.Options[i];
@@ -1656,6 +1710,7 @@ public class BridgeBehaviour : MonoBehaviour
                                     }
                                     catch (Exception ex) { Plugin.LogSource?.LogWarning("ReadStateJson.routePhase.relic_options: " + ex.Message); }
 
+                                    bool cardFound = cardByOptionId.TryGetValue(opt.OptionId, out var cardInfo);
                                     routeOptions.Add(new
                                     {
                                         option_id = opt.OptionId,
@@ -1663,7 +1718,12 @@ public class BridgeBehaviour : MonoBehaviour
                                         description = opt.Description ?? "",
                                         ore_amount = TryGetNullableInt(() => opt.OreAmount, out int rOre) ? rOre : (int?)null,
                                         rewards,
-                                        relic_options = relicOptions
+                                        relic_options = relicOptions,
+                                        x = cardFound ? cardInfo.x : (int?)null,
+                                        y = cardFound ? cardInfo.y : (int?)null,
+                                        button_path = cardFound ? cardInfo.path : null,
+                                        is_selected = cardFound ? cardInfo.isSelected : (bool?)null,
+                                        card_name = cardFound ? cardInfo.cardName : null
                                     });
                                 }
                             }
