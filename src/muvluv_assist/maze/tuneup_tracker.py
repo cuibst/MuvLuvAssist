@@ -47,6 +47,14 @@ _CANONICAL_SUBTAB_DISPLAY: dict[str, str] = {
     "unit": "Unit",
 }
 
+_DAILY_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
+    "disk": ("disk", "disc", "update disc"),
+    "disc": ("disk", "disc", "update disc"),
+    "update disc": ("disk", "disc", "update disc"),
+    "unit": ("unit", "update unit"),
+    "update unit": ("unit", "update unit"),
+}
+
 
 def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
@@ -82,6 +90,7 @@ def _match_live_option_for_target(
     if not canon_tab or not want_item:
         return None
     want_sub = _norm_sub_alias(sub_tab) if sub_tab else ""
+    want_aliases = _DAILY_ITEM_ALIASES.get(want_item, (want_item,))
 
     best: dict[str, Any] | None = None
     for opt in live_options:
@@ -93,13 +102,20 @@ def _match_live_option_for_target(
         opt_name = _normalize_match_name(str(opt.get("name") or ""))
         if not opt_name:
             continue
+        is_exact = opt_name == want_item or opt_name in want_aliases
         if want_sub:
             opt_sub = _norm_sub_alias(str(opt.get("sub_tab") or ""))
-            if not opt_sub or opt_sub != want_sub:
+            if opt_sub:
+                if opt_sub != want_sub:
+                    continue
+            elif opt.get("kind") == "daily":
+                if not is_exact:
+                    continue
+            else:
                 continue
-        if opt_name == want_item:
+        if is_exact:
             return opt
-        if want_item in opt_name or opt_name in want_item:
+        if any(alias in opt_name or opt_name in alias for alias in want_aliases):
             best = opt
     return best
 

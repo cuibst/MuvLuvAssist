@@ -1540,8 +1540,8 @@ def test_prevalidated_tuneup_skips_unaffordable_queue_with_zero_tab_clicks(tmp_p
 
     tracker_path = tmp_path / "tuneup_state.json"
     tracker = TuneUpTracker.load(tracker_path)
-    tracker.record_item("Type Gear", "EN", "EN Type Actuator", current_lv=10, max_lv=50, last_cost=500)
-    tracker.record_item("Artifacts", None, "Artifact - ATK", current_lv=5, max_lv=50, last_cost=400)
+    tracker.record_item("Daily", "Disk", "Disk", last_cost=50)
+    tracker.record_item("Daily", "Skill Report II", "Aggressive Skill Report II", last_cost=40)
 
     cfg = TuneUpConfig(
         enabled=True,
@@ -1549,8 +1549,8 @@ def test_prevalidated_tuneup_skips_unaffordable_queue_with_zero_tab_clicks(tmp_p
         tracker_path=str(tracker_path),
         sweep_type_gear_fallback=False,
         priority_queue=[
-            TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator"),
-            TuneUpRule(tab="Artifacts", sub_tab=None, item="Artifact - ATK"),
+            TuneUpRule(tab="Daily", sub_tab="Disk", item="Disk"),
+            TuneUpRule(tab="Daily", sub_tab="Skill Report II", item="Aggressive Skill Report II"),
         ],
     )
     clicks: list[tuple[int, int]] = []
@@ -1570,13 +1570,38 @@ def test_prevalidated_tuneup_skips_unaffordable_queue_with_zero_tab_clicks(tmp_p
     spender = TuneUpSpender(
         cfg=cfg, input_ctrl=_FakeInput(), ocr=None, logger=_FakeLogger(), tracker=tracker
     )
-    spender.read_ore = lambda _frame: 120  # Below both known costs (500 and 400)
+    spender.read_ore = lambda _frame: 15  # Below both Daily fixed costs (50 and 40)
 
     blank = np.zeros((1013, 1920, 3), dtype=np.uint8)
     remaining = spender.run_spend_session(1, (1920, 1013), lambda: blank)
-    assert remaining == 120
+    assert remaining == 15
     # Only a single Done click — zero tab/subtab/card clicks!
     assert len(clicks) == 1
+
+    # Partial-Ore tabs (Type Gear / Artifacts) with last_cost=500 and ore=120 are NOT pre-skipped!
+    tracker.record_item("Type Gear", "EN", "EN Type Actuator", current_lv=10, max_lv=50, last_cost=500)
+    tracker.record_item("Artifacts", "EN", "Artifact - ATK", current_lv=5, max_lv=50, last_cost=400)
+    partial_cfg = TuneUpConfig(
+        enabled=True,
+        use_tracker=True,
+        tracker_path=str(tracker_path),
+        sweep_type_gear_fallback=False,
+        priority_queue=[
+            TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator"),
+            TuneUpRule(tab="Artifacts", sub_tab="EN", item="Artifact - ATK"),
+        ],
+    )
+    partial_spender = TuneUpSpender(
+        cfg=partial_cfg, input_ctrl=_FakeInput(), ocr=None, logger=_FakeLogger(), tracker=tracker
+    )
+    planned, min_unaff = partial_spender._plan_spend_queue(
+        ore=120,
+        session_lvmax=set(),
+        daily_exhausted=False,
+        live_options=None,
+    )
+    assert [r.item for r, _, _ in planned] == ["EN Type Actuator", "Artifact - ATK"]
+    assert min_unaff is None
 
 
 def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
@@ -1588,6 +1613,7 @@ def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
             TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - HP", target_mode="level", target_level=50),
             TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Sensor", target_mode="skip"),
             TuneUpRule(tab="Type Gear", sub_tab="EN", item="EN Type Actuator", target_mode="max"),
+            TuneUpRule(tab="Daily", sub_tab="Disk", item="Disk", target_mode="max"),
             TuneUpRule(tab="Artifacts", sub_tab="EN", item="Artifact - ATK", target_mode="max"),
             TuneUpRule(tab="Artifacts", sub_tab="Agile", item="Unmatched Custom Item", target_mode="max"),
         ],
@@ -1603,10 +1629,11 @@ def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
     spender = TuneUpSpender(cfg=cfg, input_ctrl=None, ocr=None, logger=_DummyLogger())
     live_options = [
         {"kind": "mining", "name": "Mining Rate (Funds)", "sub_tab": "", "current_level": 90, "max_level": 90, "cost_x1": None},
-        {"kind": "artifact", "name": "Artifact - HP", "sub_tab": "Physical", "current_level": 55, "max_level": 100, "cost_x1": 100},
-        {"kind": "type_gear", "name": "EN Type Sensor", "sub_tab": "Energy", "current_level": 10, "max_level": 110, "cost_x1": 80},
-        {"kind": "type_gear", "name": "EN Type Actuator", "sub_tab": "Energy", "current_level": 80, "max_level": 110, "cost_x1": 500},
-        {"kind": "artifact", "name": "Artifact - ATK", "sub_tab": "EN", "current_level": 91, "max_level": 100, "cost_x1": 120},
+        {"kind": "artifact", "name": "Artifact - HP", "sub_tab": "Physical", "current_level": 55, "max_level": 100, "cost_x1": 100, "allows_partial_ore": True, "min_spend_cost": 1},
+        {"kind": "type_gear", "name": "EN Type Sensor", "sub_tab": "Energy", "current_level": 10, "max_level": 110, "cost_x1": 80, "allows_partial_ore": True, "min_spend_cost": 1},
+        {"kind": "type_gear", "name": "EN Type Actuator", "sub_tab": "Energy", "current_level": 80, "max_level": 110, "cost_x1": 500, "allows_partial_ore": True, "min_spend_cost": 1},
+        {"kind": "daily", "name": "Update Disc", "sub_tab": "Disk", "current_level": None, "max_level": None, "cost_x1": 500, "min_spend_cost": 500, "allows_partial_ore": False, "remaining_limit": 1},
+        {"kind": "artifact", "name": "Artifact - ATK", "sub_tab": "EN", "current_level": 91, "max_level": 100, "cost_x1": 120, "allows_partial_ore": True, "min_spend_cost": 1},
     ]
 
     planned, min_unaff = spender._plan_spend_queue(
@@ -1616,9 +1643,9 @@ def test_background_tuneup_planner_respects_all_user_rules_and_live_options():
         live_options=live_options,
     )
     planned_names = [r.item for r, _, _ in planned]
-    # Mining (LvMAX), Artifact - HP (Lv55 >= target Lv50), EN Type Sensor (skip), EN Type Actuator (cost 500 > 300) all skipped!
-    # Artifact - ATK (Lv91/100, cost 120 <= 300) and Unmatched Custom Item (graceful fallback) remain in user order.
-    assert planned_names == ["Artifact - ATK", "Unmatched Custom Item"]
+    # Mining (LvMAX), Artifact - HP (Lv55 >= target Lv50), EN Type Sensor (skip), Daily Update Disc (fixed cost 500 > 300) skipped;
+    # EN Type Actuator (partial-Ore min_spend_cost=1 <= 300), Artifact - ATK, and Unmatched Custom Item remain in user order.
+    assert planned_names == ["EN Type Actuator", "Artifact - ATK", "Unmatched Custom Item"]
     assert min_unaff == 500
 
 
@@ -2192,6 +2219,289 @@ def test_sweep_remaining_ore_when_already_on_type_gear_checks_all_subtabs(
         assert "Agile" in inspected_subtabs
         assert [xy for _, xy, _ in inp.clicks].count(btn_xy) == 2
         assert inp.clicks[-1][1] == TUNEUP_DONE_PT
+    finally:
+        logger.close()
+
+
+@pytest.mark.parametrize("start_ore", [6, 9, 11])
+def test_partial_ore_artifacts_spend_to_zero_zero_ocr_live_cards(tmp_path: Path, start_ore: int):
+    """Ore=6/9/11 when cost_x1=100 spends to 0 via live tuneup_store.cards with zero OCR."""
+    dummy_frame = np.zeros((1013, 1920, 3), dtype=np.uint8)
+    card_path = "1/Container/UpgradeButtonContainer/Button Variant Purchase"
+    state = {"ore": start_ore, "category": "Artifact", "mag": "Single"}
+
+    class _StrictZeroOcr:
+        def read_text(self, _crop, enhance: bool = True) -> str:
+            raise AssertionError("OCR read_text must not be called when live tuneup_store.cards are present")
+
+        def read_int(self, _crop) -> int | None:
+            raise AssertionError("OCR read_int must not be called when live tuneup_store.cards are present")
+
+    class _LiveCardBridgeInput:
+        def __init__(self) -> None:
+            self.button_clicks: list[tuple[str, tuple[int, int] | None]] = []
+            self.client_clicks: list[tuple[int, int]] = []
+
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": state["ore"],
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": state["ore"],
+                        "category": state["category"],
+                        "magnification": state["mag"],
+                        "limit_was_increased": False,
+                        "cards": [
+                            {
+                                "option_id": 101,
+                                "name": "Artifact - ATK",
+                                "current_level": 112,
+                                "status_text": "Lv112/120",
+                                "is_max": False,
+                                "disable_reason": "Shortage" if state["ore"] <= 0 else "None",
+                                "amount": 100,
+                                "button_path": card_path,
+                                "button_text": "Use",
+                                "interactable": state["ore"] > 0,
+                                "x": 1641,
+                                "y": 326,
+                            }
+                        ],
+                    },
+                    "tuneup_phase": {
+                        "exchange_limits": [],
+                        "min_option_cost": 1,
+                        "affordable_count": 1 if state["ore"] >= 1 else 0,
+                        "options_count": 1,
+                        "options": [
+                            {
+                                "option_id": 101,
+                                "kind": "artifact",
+                                "category": "Artifact",
+                                "name": "Artifact - ATK",
+                                "sub_tab": "Physical",
+                                "current_level": 112,
+                                "max_level": 120,
+                                "level_progress": 0.4,
+                                "allows_partial_ore": True,
+                                "min_spend_cost": 1,
+                                "cost_x1": 100,
+                                "remaining_limit": None,
+                            }
+                        ],
+                    },
+                },
+            }
+
+        def get_ui(self):
+            return {
+                "ok": True,
+                "screen_width": 1920,
+                "screen_height": 1013,
+                "buttons": [
+                    {
+                        "name": "Physical",
+                        "path": "TuneUp/SubTabs/Physical",
+                        "text": "Physical",
+                        "x": 300,
+                        "y": 175,
+                        "interactable": True,
+                    },
+                    {
+                        "name": "DoneButton",
+                        "path": "TuneUp/Footer/DoneButton",
+                        "text": "Done",
+                        "x": 1755,
+                        "y": 931,
+                        "interactable": True,
+                    },
+                ],
+            }
+
+        def click_button(self, path, fallback_canonical_xy=None, client_size=None, text=""):
+            self.button_clicks.append((path, fallback_canonical_xy))
+            if path == card_path:
+                state["ore"] = 0
+            return True
+
+        def click_client(self, hwnd, canonical_xy, client_size):
+            self.client_clicks.append(canonical_xy)
+            return True
+
+    inp = _LiveCardBridgeInput()
+    cfg = TuneUpConfig(
+        enabled=True,
+        spend_mode="single",
+        use_tracker=False,
+        sweep_type_gear_fallback=False,
+        priority_queue=[TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - ATK")],
+    )
+    logger = _make_logger(tmp_path / f"partial_{start_ore}")
+    try:
+        spender = TuneUpSpender(
+            cfg,
+            _StrictZeroOcr(),  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+        rem = spender.run_spend_session(701, CANONICAL_SIZE, lambda: dummy_frame)
+        assert rem == 0
+        assert inp.client_clicks == []
+        assert (card_path, (1641, 326)) in inp.button_clicks
+        assert inp.button_clicks[-1][0] == "TuneUp/Footer/DoneButton"
+    finally:
+        logger.close()
+
+
+def test_daily_alias_matching_and_skip_when_below_fixed_cost(tmp_path: Path):
+    dummy_frame = np.zeros((1013, 1920, 3), dtype=np.uint8)
+
+    class _NoopOcr:
+        def read_text(self, _crop, enhance: bool = True) -> str:
+            return ""
+
+        def read_int(self, _crop) -> int | None:
+            return None
+
+    # 1. Older DLL with empty sub_tab on daily still matches exact Daily alias ("Disk" <-> "Update Disc"),
+    #    and when ore=15 < fixed cost=50 with no partial-Ore targets remaining, cleanly exits with Done.
+    cfg = TuneUpConfig(
+        enabled=True,
+        spend_mode="single",
+        use_tracker=False,
+        sweep_type_gear_fallback=False,
+        priority_queue=[
+            TuneUpRule(tab="Daily", sub_tab="Disk", item="Disk"),
+            TuneUpRule(tab="Daily", sub_tab="Unit", item="Unit"),
+        ],
+    )
+    old_style_opts = [
+        {
+            "option_id": 10,
+            "kind": "daily",
+            "category": "Daily",
+            "name": "Update Disc",
+            "sub_tab": "",  # older DLL omitted sub_tab
+            "cost_x1": 50,
+            "remaining_limit": 2,
+        },
+        {
+            "option_id": 11,
+            "kind": "daily",
+            "category": "Daily",
+            "name": "Update Unit",
+            "sub_tab": "Unit",
+            "cost_x1": 40,
+            "remaining_limit": 2,
+        },
+    ]
+    matched_disk = TuneUpSpender._match_live_option(cfg.priority_queue[0], "Daily", old_style_opts)
+    matched_unit = TuneUpSpender._match_live_option(cfg.priority_queue[1], "Daily", old_style_opts)
+    assert matched_disk is not None and matched_disk["option_id"] == 10
+    assert matched_unit is not None and matched_unit["option_id"] == 11
+
+    class _LowOreDailyInput(RecordingInput):
+        def get_state(self):
+            return {
+                "ok": True,
+                "maze": {
+                    "ore": 15,
+                    "tuneup_store": {
+                        "active": True,
+                        "ore": 15,
+                        "category": "Daily",
+                        "magnification": "Single",
+                    },
+                    "tuneup_phase": {
+                        "exchange_limits": [
+                            {"group_id": 1, "group_name": "Disk", "remaining_limit": 2},
+                            {"group_id": 2, "group_name": "Unit", "remaining_limit": 2},
+                        ],
+                        "min_option_cost": 40,
+                        "affordable_count": 0,
+                        "options_count": 2,
+                        "options": old_style_opts,
+                    },
+                },
+            }
+
+    inp = _LowOreDailyInput()
+    logger = _make_logger(tmp_path / "daily_skip_low_ore")
+    try:
+        spender = TuneUpSpender(
+            cfg,
+            _NoopOcr(),  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            logger,
+            settle_sec=0.0,
+            toast_wait_sec=0.0,
+            sleep_fn=lambda _s: None,
+        )
+        rem = spender.run_spend_session(702, CANONICAL_SIZE, lambda: dummy_frame)
+        assert rem == 15
+        assert [xy for _, xy, _ in inp.clicks] == [TUNEUP_DONE_PT]
+    finally:
+        logger.close()
+
+
+def test_classify_card_button_recognizes_use_across_white_pink_cyan(tmp_path: Path):
+    from muvluv_assist.vision.roi import Box
+
+    logger = _make_logger(tmp_path / "classify_use")
+    try:
+        for color_bgr, label in (
+            ((245, 245, 245), "Use"),   # white
+            ((160, 80, 235), "Use"),    # pink
+            ((235, 195, 45), "Use"),    # cyan
+        ):
+            frame = np.zeros((1013, 1920, 3), dtype=np.uint8)
+            btn_box = Box(800, 300, 1000, 360)
+            cost_box = Box(840, 365, 960, 405)
+            frame[btn_box.y1 : btn_box.y2, btn_box.x1 : btn_box.x2] = color_bgr
+
+            class _UseOcr:
+                def read_text(self, _crop, enhance: bool = True) -> str:
+                    return label
+
+                def read_int(self, _crop) -> int | None:
+                    return 100
+
+            spender = TuneUpSpender(
+                TuneUpConfig(),
+                _UseOcr(),  # type: ignore[arg-type]
+                RecordingInput(),  # type: ignore[arg-type]
+                logger,
+            )
+            btn_state, cost = spender._classify_card_button(frame, btn_box, cost_box, "Lv112/120")
+            assert btn_state == "action"
+            assert cost == 100
+
+        # Cyan with "Not enough Ore" must still classify as not_enough
+        frame_ne = np.zeros((1013, 1920, 3), dtype=np.uint8)
+        btn_box = Box(800, 300, 1000, 360)
+        cost_box = Box(840, 365, 960, 405)
+        frame_ne[btn_box.y1 : btn_box.y2, btn_box.x1 : btn_box.x2] = (235, 195, 45)
+
+        class _NotEnoughOcr:
+            def read_text(self, _crop, enhance: bool = True) -> str:
+                return "Not enough Ore"
+
+            def read_int(self, _crop) -> int | None:
+                return None
+
+        spender_ne = TuneUpSpender(
+            TuneUpConfig(),
+            _NotEnoughOcr(),  # type: ignore[arg-type]
+            RecordingInput(),  # type: ignore[arg-type]
+            logger,
+        )
+        btn_state_ne, _ = spender_ne._classify_card_button(frame_ne, btn_box, cost_box, "Lv112/120")
+        assert btn_state_ne == "not_enough"
     finally:
         logger.close()
 

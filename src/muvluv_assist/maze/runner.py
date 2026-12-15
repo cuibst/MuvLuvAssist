@@ -965,6 +965,42 @@ class MazeRunner:
                 )
                 for o in route_opts
             )
+            if not has_usable_targets and isinstance(self._tick_ui_payload, dict):
+                raw_btns = self._tick_ui_payload.get("buttons") or []
+                card_btns = [
+                    b
+                    for b in raw_btns
+                    if isinstance(b, dict)
+                    and b.get("interactable") is not False
+                    and (
+                        "rputemapcard" in str(b.get("path") or "").lower()
+                        or "routemapcard" in str(b.get("path") or "").lower()
+                    )
+                    and "backimage" in str(b.get("path") or "").lower()
+                    and isinstance(b.get("x"), int)
+                    and not isinstance(b.get("x"), bool)
+                    and isinstance(b.get("y"), int)
+                    and not isinstance(b.get("y"), bool)
+                ]
+                if len(card_btns) == len(route_opts):
+                    card_btns.sort(key=lambda b: int(b["y"]))
+                    enriched_opts: list[Any] = []
+                    for opt, cbtn in zip(route_opts, card_btns):
+                        if isinstance(opt, dict):
+                            copy_opt = dict(opt)
+                            copy_opt["x"] = int(cbtn["x"])
+                            copy_opt["y"] = int(cbtn["y"])
+                            bpath = str(cbtn.get("path") or "").strip()
+                            if bpath:
+                                copy_opt["button_path"] = bpath
+                            cname = str(cbtn.get("text") or cbtn.get("name") or "").strip()
+                            if cname and not copy_opt.get("card_name"):
+                                copy_opt["card_name"] = cname
+                            enriched_opts.append(copy_opt)
+                        else:
+                            enriched_opts.append(opt)
+                    route_opts = enriched_opts
+                    has_usable_targets = True
             if has_usable_targets:
                 live_min_hp = live_maze.get("min_hp_pct")
                 if isinstance(live_min_hp, int) and not isinstance(live_min_hp, bool):
@@ -1515,6 +1551,17 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        tu_store = ((self._tick_live_state or {}).get("maze") or {}).get("tuneup_store")
+        tu_inactive = not isinstance(tu_store, dict) or tu_store.get("active") is not True
+        if (
+            tu_inactive
+            and self._tick_ui_match is not None
+            and "prepare" in self._tick_ui_match.buttons
+        ):
+            self.logger.debug(
+                f"[Run #{self.run_num} | Tune-up] Stale TuneUp phase on Maze Lobby -> WAIT"
+            )
+            return "WAIT"
         self._run_completion_pending = True
         if (
             not self._is_dry_run()

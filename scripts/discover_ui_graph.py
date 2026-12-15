@@ -713,6 +713,7 @@ def merge_gameplay_subgraph(graph_data: dict[str, Any]) -> dict[str, Any]:
 def build_base_graph() -> dict[str, Any]:
     """Build a complete baseline UI graph across all known daily hubs, modals, and gameplay nodes."""
     home_btn_path = "FooterUi/FooterFrame/HomeButtonContainer/HomeButton"
+    home_header_path = "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home"
     quest_btn_path = "FooterUi/FooterFrame/QuestButtonContainer/QuestButton"
     shop_btn_path = "FooterUi/FooterFrame/ShopButtonContainer/ShopButton"
     back_btn_path = "HeaderUi/LeftTop/Title/BackButton"
@@ -720,6 +721,14 @@ def build_base_graph() -> dict[str, Any]:
     dialog_close_path = "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton"
 
     home_tab_btn = _make_button_entry("home_tab", "HomeButton", home_btn_path, "Home", (682, 946))
+    home_header_btn = _make_button_entry(
+        "home_header",
+        "Scale Button Variant Home",
+        home_header_path,
+        "",
+        (1652, 51),
+        canvas_order=11,
+    )
     quest_tab_btn = _make_button_entry("quest_tab", "QuestButton", quest_btn_path, "Quest", (1147, 946))
     shop_tab_btn = _make_button_entry("shop_tab", "ShopButton", shop_btn_path, "Shop", (1767, 946))
     back_btn = _make_button_entry("back", "BackButton", back_btn_path, "", (70, 50))
@@ -911,6 +920,7 @@ def build_base_graph() -> dict[str, Any]:
             buttons=[
                 back_btn,
                 home_tab_btn,
+                home_header_btn,
                 quest_tab_btn,
                 _make_button_entry(
                     "sim_tower_all_attributes",
@@ -957,9 +967,8 @@ def build_base_graph() -> dict[str, Any]:
             "Home",
             signature_paths=["Footer/Preparation Scale Button"],
             buttons=[
-                back_btn,
-                home_tab_btn,
-                quest_tab_btn,
+                _make_button_entry("back", "BackButton", back_btn_path, "", (83, 56), canvas_order=11),
+                home_header_btn,
                 _make_button_entry(
                     "sim_ready",
                     "Preparation Scale Button",
@@ -982,6 +991,7 @@ def build_base_graph() -> dict[str, Any]:
             buttons=[
                 back_btn,
                 home_tab_btn,
+                home_header_btn,
                 quest_tab_btn,
                 _make_button_entry(
                     "exercises_ready",
@@ -1031,11 +1041,22 @@ def build_base_graph() -> dict[str, Any]:
             "screen",
             "MazeTop",
             "Home",
-            signature_paths=["Panel/Buttons/PreparationButton"],
+            signature_paths=[
+                "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+                "Panel/Buttons/PreparationButton",
+            ],
             buttons=[
                 back_btn,
                 home_tab_btn,
+                home_header_btn,
                 quest_tab_btn,
+                _make_button_entry(
+                    "prepare",
+                    "Button Variant Preparation (1)",
+                    "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+                    "Prepare",
+                    (1669, 835),
+                ),
                 _make_button_entry(
                     "prepare",
                     "PreparationButton",
@@ -1284,6 +1305,7 @@ def build_base_graph() -> dict[str, Any]:
         # Simulation hub & stage selection
         _make_edge("Simulate", "QuestTop", "back", back_btn_path, (70, 50), cost=1, kind="back"),
         _make_edge("Simulate", "Home", "home_tab", home_btn_path, (682, 946), cost=1, kind="tab"),
+        _make_edge("Simulate", "Home", "home_header", home_header_path, (1652, 51), cost=2, kind="tab"),
         _make_edge("Simulate", "QuestTop", "quest_tab", quest_btn_path, (1147, 946), cost=1, kind="tab"),
         _make_edge(
             "Simulate",
@@ -1299,26 +1321,17 @@ def build_base_graph() -> dict[str, Any]:
             "Simulate",
             "back",
             back_btn_path,
-            (70, 50),
+            (83, 56),
             cost=1,
             kind="back",
         ),
         _make_edge(
             "SimulateStageSelection",
             "Home",
-            "home_tab",
-            home_btn_path,
-            (682, 946),
-            cost=1,
-            kind="tab",
-        ),
-        _make_edge(
-            "SimulateStageSelection",
-            "QuestTop",
-            "quest_tab",
-            quest_btn_path,
-            (1147, 946),
-            cost=1,
+            "home_header",
+            home_header_path,
+            (1652, 51),
+            cost=2,
             kind="tab",
         ),
         _make_edge(
@@ -1347,6 +1360,15 @@ def build_base_graph() -> dict[str, Any]:
             home_btn_path,
             (682, 946),
             cost=1,
+            kind="tab",
+        ),
+        _make_edge(
+            "SchoolTacticalExercise",
+            "Home",
+            "home_header",
+            home_header_path,
+            (1652, 51),
+            cost=2,
             kind="tab",
         ),
         _make_edge(
@@ -1388,13 +1410,14 @@ def build_base_graph() -> dict[str, Any]:
         ),
         _make_edge("MazeTop", "QuestTop", "back", back_btn_path, (70, 50), cost=1, kind="back"),
         _make_edge("MazeTop", "Home", "home_tab", home_btn_path, (682, 946), cost=1, kind="tab"),
+        _make_edge("MazeTop", "Home", "home_header", home_header_path, (1652, 51), cost=2, kind="tab"),
         _make_edge("MazeTop", "QuestTop", "quest_tab", quest_btn_path, (1147, 946), cost=1, kind="tab"),
         _make_edge(
             "MazeTop",
             "QuestPreparation",
             "prepare",
-            "Panel/Buttons/PreparationButton",
-            (1720, 830),
+            "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+            (1669, 835),
             cost=1,
             kind="forward",
         ),

@@ -16,7 +16,14 @@ from muvluv_assist.nav.graph import (
 
 _NON_CLOSING_EDGE_KINDS: frozenset[str] = frozenset({"forward", "tab", "back", "result_exit"})
 _MODAL_CLOSE_ROLES: tuple[str, ...] = ("popup_close", "close_x", "volunteer_close", "idle_close")
-_SAFE_UNWIND_ROLES: tuple[str, ...] = ("popup_close", "close_x", "back", "result_home", "home_tab")
+_SAFE_UNWIND_ROLES: tuple[str, ...] = (
+    "popup_close",
+    "close_x",
+    "back",
+    "result_home",
+    "home_header",
+    "home_tab",
+)
 _ACTIVE_RUN_BARRIER_STATES: frozenset[ScreenState] = frozenset(
     {
         ScreenState.COMBAT,
@@ -97,6 +104,28 @@ class ScreenNavigator:
             return bool(self.input_ctrl.click_button(btn_path, target_pt, client_size))
         if target_pt is not None:
             return bool(self.input_ctrl.click_client(hwnd, target_pt, client_size))
+        return False
+
+    def _edge_exists_in_live_ui(
+        self,
+        edge: NavEdge,
+        location: ResolvedLocation,
+    ) -> bool:
+        ui_match = location.ui_match
+        if ui_match is None or (not ui_match.buttons and not ui_match.button_paths):
+            return True
+        if edge.button_path:
+            edge_path_low = edge.button_path.strip().lower()
+            for raw_path in ui_match.button_paths.values():
+                path_low = raw_path.strip().lower()
+                if (
+                    path_low == edge_path_low
+                    or path_low.endswith("/" + edge_path_low)
+                    or edge_path_low.endswith("/" + path_low)
+                ):
+                    return True
+        if edge.role and edge.role in ui_match.buttons:
+            return True
         return False
 
     def _resolve_edge_target(
@@ -235,11 +264,28 @@ class ScreenNavigator:
                 )
 
         # 5. Shortest-path routing when current node is mapped.
-        path = (
-            self.graph.shortest_path(location.node_id, targets)
-            if location.node_id is not None
-            else None
-        )
+        path: list[NavEdge] | None = None
+        if location.node_id is not None:
+            ui_match = location.ui_match
+            if ui_match is not None and (ui_match.buttons or ui_match.button_paths):
+                excluded_first_edges = {
+                    (edge.src, edge.dst, edge.role)
+                    for edge in self.graph._outgoing.get(location.node_id, ())
+                    if not self._edge_exists_in_live_ui(edge, location)
+                }
+                path = self.graph.shortest_path(
+                    location.node_id,
+                    targets,
+                    excluded_first_edges=excluded_first_edges,
+                )
+                if not path:
+                    has_safe_unwind = any(
+                        role in ui_match.buttons for role in _SAFE_UNWIND_ROLES
+                    )
+                    if not has_safe_unwind:
+                        path = self.graph.shortest_path(location.node_id, targets)
+            else:
+                path = self.graph.shortest_path(location.node_id, targets)
         if path:
             edge = path[0]
             btn_path, target_pt = self._resolve_edge_target(edge, location)

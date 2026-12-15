@@ -1467,13 +1467,93 @@ public class BridgeBehaviour : MonoBehaviour
                                 }
                             }
 
+                            var storeCards = new List<object>();
+                            try
+                            {
+                                var uiCards = UnityEngine.Object.FindObjectsOfType<Assets.GameUi.Maze.TuneUpStore.Card.TuneUpStoreCardComponent>(false);
+                                if (uiCards != null)
+                                {
+                                    int screenW = Screen.width;
+                                    int screenH = Screen.height;
+                                    var corners = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
+                                    for (int c = 0; c < uiCards.Length; c++)
+                                    {
+                                        try
+                                        {
+                                            var card = uiCards[c];
+                                            if (card == null || !card.gameObject.activeInHierarchy || card.args == null)
+                                                continue;
+                                            var cArgs = card.args;
+                                            int optId = cArgs.OptionId;
+                                            string cName = cArgs.Name ?? "";
+                                            int cCurLv = cArgs.CurrentLevel;
+                                            string statusText = cArgs.StatusText ?? "";
+                                            bool isMax = cArgs.IsMaxStatus;
+                                            string disableReason = card.DisableButtonReason.ToString();
+                                            int? amount = TryGetNullableInt(() => card.Amount, out int amtVal) ? amtVal : (int?)null;
+                                            string bPath = null;
+                                            string bText = "";
+                                            bool interactable = false;
+                                            int? cx = null;
+                                            int? cy = null;
+                                            var btn = card.PurchaseButton;
+                                            if (btn != null && btn.gameObject.activeInHierarchy)
+                                            {
+                                                interactable = btn.isActiveAndEnabled && btn.interactable;
+                                                bPath = BuildHierarchyPath(btn.transform, 4);
+                                                bText = (ExtractButtonText(btn.gameObject) ?? "").Trim();
+                                                var rt = btn.GetComponent<RectTransform>();
+                                                if (rt != null)
+                                                {
+                                                    var canvas = btn.GetComponentInParent<Canvas>();
+                                                    Camera cam = null;
+                                                    if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                                                        cam = canvas.worldCamera;
+                                                    rt.GetWorldCorners(corners);
+                                                    Vector3 mid = (corners[0] + corners[2]) * 0.5f;
+                                                    Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
+                                                    int px = Mathf.RoundToInt(sp.x);
+                                                    int py = screenH - Mathf.RoundToInt(sp.y);
+                                                    if (px >= 0 && py >= 0 && px <= screenW && py <= screenH)
+                                                    {
+                                                        cx = px;
+                                                        cy = py;
+                                                    }
+                                                }
+                                            }
+                                            storeCards.Add(new
+                                            {
+                                                option_id = optId,
+                                                name = cName,
+                                                current_level = cCurLv,
+                                                status_text = statusText,
+                                                is_max = isMax,
+                                                disable_reason = disableReason,
+                                                amount,
+                                                button_path = bPath,
+                                                button_text = bText,
+                                                interactable,
+                                                x = cx,
+                                                y = cy
+                                            });
+                                        }
+                                        catch { }
+                                    }
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Plugin.LogSource?.LogWarning("ReadStateJson.tuneupStore.cards: " + ex.Message);
+                            }
+
                             tuneupStore = new
                             {
                                 active = true,
                                 ore = tuOre,
                                 category = tuCat,
                                 magnification = tuMag,
-                                limit_was_increased = tuLimitIncreased
+                                limit_was_increased = tuLimitIncreased,
+                                cards = storeCards
                             };
                         }
                     }
@@ -1512,6 +1592,7 @@ public class BridgeBehaviour : MonoBehaviour
                             {
                                 var limits = new List<object>();
                                 var limitByGroup = new Dictionary<long, int>();
+                                var groupNameById = new Dictionary<long, string>();
                                 if (tuPhase.ExchangeLimits != null)
                                 {
                                     for (int i = 0; i < tuPhase.ExchangeLimits.Length; i++)
@@ -1519,6 +1600,7 @@ public class BridgeBehaviour : MonoBehaviour
                                         var lim = tuPhase.ExchangeLimits[i];
                                         if (lim == null) continue;
                                         limitByGroup[lim.DailyLimitGroupId] = lim.RemainingLimit;
+                                        groupNameById[lim.DailyLimitGroupId] = lim.GroupName ?? "";
                                         limits.Add(new
                                         {
                                             group_id = lim.DailyLimitGroupId,
@@ -1540,6 +1622,9 @@ public class BridgeBehaviour : MonoBehaviour
                                         var rawOpt = tuPhase.Options[i];
                                         if (rawOpt == null) continue;
                                         int? optCost = null;
+                                        int? minSpendCost = null;
+                                        bool allowsPartialOre = false;
+                                        float? levelProgress = null;
                                         string kind = "unknown";
                                         string optName = "";
                                         string subTab = "";
@@ -1551,16 +1636,22 @@ public class BridgeBehaviour : MonoBehaviour
                                         if (itemOpt != null)
                                         {
                                             kind = "daily";
+                                            allowsPartialOre = false;
                                             if (db != null && db.ItemsMaster != null && db.ItemsMaster.Contains(itemOpt.ItemMasterId))
                                                 optName = db.ItemsMaster[itemOpt.ItemMasterId]?.Name ?? "";
-                                            if (TryGetNullableLong(() => itemOpt.DailyLimitGroupId, out long dlgId)
-                                                && limitByGroup.TryGetValue(dlgId, out int rem))
+                                            if (TryGetNullableLong(() => itemOpt.DailyLimitGroupId, out long dlgId))
                                             {
-                                                remLim = rem;
+                                                if (limitByGroup.TryGetValue(dlgId, out int rem))
+                                                    remLim = rem;
+                                                if (groupNameById.TryGetValue(dlgId, out string gName))
+                                                    subTab = gName ?? "";
                                             }
                                             bool capped = remLim.HasValue && remLim.Value <= 0;
                                             if (!capped && itemOpt.Cost > 0)
+                                            {
                                                 optCost = itemOpt.Cost;
+                                                minSpendCost = itemOpt.Cost;
+                                            }
                                         }
                                         else
                                         {
@@ -1571,8 +1662,10 @@ public class BridgeBehaviour : MonoBehaviour
                                             if (teOpt != null)
                                             {
                                                 kind = "type_gear";
+                                                allowsPartialOre = true;
                                                 curLv = teOpt.CurrentLevel;
                                                 maxLv = teOpt.MaxLevel;
+                                                levelProgress = teOpt.LevelProgress;
                                                 if (db != null && db.TypeEquipmentsMaster != null && db.TypeEquipmentsMaster.Contains(teOpt.TypeEquipmentMasterId))
                                                 {
                                                     var tm = db.TypeEquipmentsMaster[teOpt.TypeEquipmentMasterId];
@@ -1582,14 +1675,20 @@ public class BridgeBehaviour : MonoBehaviour
                                                         subTab = tm.CharacterType.ToString();
                                                     }
                                                 }
-                                                if ((maxLv <= 0 || curLv < maxLv) && teOpt.Costs != null && teOpt.Costs.Length > 0 && teOpt.Costs[0] > 0)
-                                                    optCost = teOpt.Costs[0];
+                                                if (maxLv <= 0 || curLv < maxLv)
+                                                {
+                                                    minSpendCost = 1;
+                                                    if (teOpt.Costs != null && teOpt.Costs.Length > 0 && teOpt.Costs[0] > 0)
+                                                        optCost = teOpt.Costs[0];
+                                                }
                                             }
                                             else if (mbOpt != null)
                                             {
                                                 kind = "mining";
+                                                allowsPartialOre = true;
                                                 curLv = mbOpt.CurrentLevel;
                                                 maxLv = mbOpt.MaxLevel;
+                                                levelProgress = mbOpt.LevelProgress;
                                                 if (db != null && db.MiningBonusesMaster != null && db.MiningBonusesMaster.Contains(mbOpt.MiningBonusMasterId))
                                                 {
                                                     var mm = db.MiningBonusesMaster[mbOpt.MiningBonusMasterId];
@@ -1599,14 +1698,20 @@ public class BridgeBehaviour : MonoBehaviour
                                                         optName = $"Mining Rate ({itemName})";
                                                     }
                                                 }
-                                                if ((maxLv <= 0 || curLv < maxLv) && mbOpt.Costs != null && mbOpt.Costs.Length > 0 && mbOpt.Costs[0] > 0)
-                                                    optCost = mbOpt.Costs[0];
+                                                if (maxLv <= 0 || curLv < maxLv)
+                                                {
+                                                    minSpendCost = 1;
+                                                    if (mbOpt.Costs != null && mbOpt.Costs.Length > 0 && mbOpt.Costs[0] > 0)
+                                                        optCost = mbOpt.Costs[0];
+                                                }
                                             }
                                             else if (mzOpt != null)
                                             {
                                                 kind = "artifact";
+                                                allowsPartialOre = true;
                                                 curLv = mzOpt.CurrentLevel;
                                                 maxLv = mzOpt.MaxLevel;
+                                                levelProgress = mzOpt.LevelProgress;
                                                 if (db != null && db.MazeBonusesMaster != null && db.MazeBonusesMaster.Contains(mzOpt.MazeBonusMasterId))
                                                 {
                                                     var bm = db.MazeBonusesMaster[mzOpt.MazeBonusMasterId];
@@ -1619,6 +1724,7 @@ public class BridgeBehaviour : MonoBehaviour
                                                 }
                                                 if (maxLv <= 0 || curLv < maxLv)
                                                 {
+                                                    minSpendCost = 1;
                                                     if (mzOpt.Costs != null && mzOpt.Costs.Length > 0 && mzOpt.Costs[0] > 0)
                                                         optCost = mzOpt.Costs[0];
                                                     else if (TryGetNullableInt(() => mzOpt.FixedCost, out int fixedCost) && fixedCost > 0)
@@ -1636,15 +1742,18 @@ public class BridgeBehaviour : MonoBehaviour
                                             sub_tab = subTab,
                                             current_level = curLv,
                                             max_level = maxLv,
+                                            level_progress = levelProgress,
+                                            allows_partial_ore = allowsPartialOre,
+                                            min_spend_cost = minSpendCost,
                                             cost_x1 = optCost,
                                             remaining_limit = remLim
                                         });
 
-                                        if (optCost.HasValue)
+                                        if (minSpendCost.HasValue)
                                         {
-                                            if (!minOptCost.HasValue || optCost.Value < minOptCost.Value)
-                                                minOptCost = optCost.Value;
-                                            if (curOre >= optCost.Value)
+                                            if (!minOptCost.HasValue || minSpendCost.Value < minOptCost.Value)
+                                                minOptCost = minSpendCost.Value;
+                                            if (curOre >= minSpendCost.Value)
                                                 affordableCount++;
                                         }
                                     }
@@ -1667,7 +1776,7 @@ public class BridgeBehaviour : MonoBehaviour
                             var routePhase = st.PhaseData.TryCast<Assets.Api.Client.RouteSelectionPhaseData>();
                             if (routePhase != null && routePhase.Options != null)
                             {
-                                var cardByOptionId = new Dictionary<int, (int? x, int? y, string path, bool isSelected, string cardName)>();
+                                var cardByOptionId = new Dictionary<int, (int? x, int? y, string path, bool isSelected, string cardName, bool isNextStep, int priority)>();
                                 try
                                 {
                                     var cards = UnityEngine.Object.FindObjectsOfType<Assets.GameUi.Maze.RouteSelection.Card.RouteMapCardComponent>(false);
@@ -1681,39 +1790,42 @@ public class BridgeBehaviour : MonoBehaviour
                                             try
                                             {
                                                 var card = cards[c];
-                                                if (card == null || !card.gameObject.activeInHierarchy || card.Args == null || !card.Args.IsNextStep)
+                                                if (card == null || !card.gameObject.activeInHierarchy || card.Args == null || card.Args.WasSelected)
+                                                    continue;
+                                                var btn = card.Button;
+                                                if (btn == null || !btn.gameObject.activeInHierarchy || !btn.isActiveAndEnabled || !btn.interactable)
                                                     continue;
                                                 int optId = card.Args.OptionId;
                                                 bool isSel = card.Args.IsSelect;
+                                                bool isNextStep = card.Args.IsNextStep;
+                                                int priority = (card.Args.Option != null ? 2 : 0) + (isNextStep ? 1 : 0);
                                                 string cName = card.Args.Name ?? "";
                                                 int? cx = null;
                                                 int? cy = null;
-                                                string bPath = null;
-                                                var btn = card.Button;
-                                                if (btn != null && btn.gameObject.activeInHierarchy && btn.isActiveAndEnabled && btn.interactable)
+                                                string bPath = BuildHierarchyPath(btn.transform, 4);
+                                                var rt = btn.GetComponent<RectTransform>();
+                                                if (rt != null)
                                                 {
-                                                    var rt = btn.GetComponent<RectTransform>();
-                                                    if (rt != null)
-                                                    {
-                                                        var canvas = btn.GetComponentInParent<Canvas>();
-                                                        Camera cam = null;
-                                                        if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
-                                                            cam = canvas.worldCamera;
+                                                    var canvas = btn.GetComponentInParent<Canvas>();
+                                                    Camera cam = null;
+                                                    if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
+                                                        cam = canvas.worldCamera;
 
-                                                        rt.GetWorldCorners(corners);
-                                                        Vector3 mid = (corners[0] + corners[2]) * 0.5f;
-                                                        Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
-                                                        int px = Mathf.RoundToInt(sp.x);
-                                                        int py = screenH - Mathf.RoundToInt(sp.y);
-                                                        if (px >= 0 && py >= 0 && px <= screenW && py <= screenH)
-                                                        {
-                                                            cx = px;
-                                                            cy = py;
-                                                        }
+                                                    rt.GetWorldCorners(corners);
+                                                    Vector3 mid = (corners[0] + corners[2]) * 0.5f;
+                                                    Vector2 sp = RectTransformUtility.WorldToScreenPoint(cam, mid);
+                                                    int px = Mathf.RoundToInt(sp.x);
+                                                    int py = screenH - Mathf.RoundToInt(sp.y);
+                                                    if (px >= 0 && py >= 0 && px <= screenW && py <= screenH)
+                                                    {
+                                                        cx = px;
+                                                        cy = py;
                                                     }
-                                                    bPath = BuildHierarchyPath(btn.transform, 4);
                                                 }
-                                                cardByOptionId[optId] = (cx, cy, bPath, isSel, cName);
+                                                if (!cardByOptionId.TryGetValue(optId, out var existingCard) || priority > existingCard.priority)
+                                                {
+                                                    cardByOptionId[optId] = (cx, cy, bPath, isSel, cName, isNextStep, priority);
+                                                }
                                             }
                                             catch { }
                                         }
@@ -1788,7 +1900,8 @@ public class BridgeBehaviour : MonoBehaviour
                                         y = cardFound ? cardInfo.y : (int?)null,
                                         button_path = cardFound ? cardInfo.path : null,
                                         is_selected = cardFound ? cardInfo.isSelected : (bool?)null,
-                                        card_name = cardFound ? cardInfo.cardName : null
+                                        card_name = cardFound ? cardInfo.cardName : null,
+                                        is_next_step = cardFound ? cardInfo.isNextStep : (bool?)null
                                     });
                                 }
                             }

@@ -2030,3 +2030,56 @@ def test_maze_runner_routes_from_sim_hub_via_nav_graph(
         assert inp_shop.canonical_points == [(1800, 60)]
     finally:
         logger_shop.close()
+
+
+def test_handle_tune_up_stale_reentry_guard_returns_wait_on_maze_lobby(
+    tmp_path: Path, ocr_engine: OcrEngine, monkeypatch: pytest.MonkeyPatch
+):
+    from muvluv_assist.maze.ui_graph import UiNodeMatch
+
+    blank = Image.new("RGB", CANONICAL_SIZE, (20, 30, 40))
+    win = FakeWindowController([blank])
+    inp = RecordingInput()
+    logger = AssistLogger(tmp_path / "stale_tuneup_guard")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win,
+            inp,
+            ocr_engine,
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        called = {"count": 0}
+
+        def _fail_if_called(*_args, **_kwargs):
+            called["count"] += 1
+            return 0
+
+        monkeypatch.setattr(runner.tuneup_spender, "run_spend_session", _fail_if_called)
+
+        runner._tick_live_state = {
+            "ok": True,
+            "maze": {"phase": "TuneUp", "tuneup_store": {"active": False}},
+        }
+        runner._tick_ui_match = UiNodeMatch(
+            state=ScreenState.TUNE_UP,
+            node_id="MazeTuneUp",
+            buttons={"prepare": (1669, 835)},
+            button_paths={
+                "prepare": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)"
+            },
+        )
+        assert runner._handle_tune_up(None, 101, CANONICAL_SIZE) == "WAIT"
+        assert called["count"] == 0
+
+        # Also guard when tuneup_store is None and prepare is visible
+        runner._tick_live_state = {
+            "ok": True,
+            "maze": {"phase": "TuneUp", "tuneup_store": None},
+        }
+        assert runner._handle_tune_up(None, 101, CANONICAL_SIZE) == "WAIT"
+        assert called["count"] == 0
+    finally:
+        logger.close()

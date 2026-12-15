@@ -293,3 +293,22 @@ def test_tuneup_spender_clears_stale_tracker_when_limit_was_increased_even_witho
         assert btn_funds in [xy for _, xy, _ in inp.clicks]
     finally:
         logger.close()
+
+
+def test_tracker_matches_daily_aliases_and_empty_subtab_on_older_dll():
+    from muvluv_assist.maze.tuneup_tracker import _match_live_option_for_target
+
+    opts = [
+        {"kind": "daily", "name": "Update Disc", "sub_tab": "", "cost_x1": 50},
+        {"kind": "daily", "name": "Update Unit", "sub_tab": "Unit", "cost_x1": 40},
+        {"kind": "daily", "name": "Aggressive Skill Report II", "sub_tab": "", "cost_x1": 30},
+    ]
+    m_disk = _match_live_option_for_target("Daily", "Disk", "Disk", opts)
+    assert m_disk is not None and m_disk["name"] == "Update Disc"
+
+    m_unit = _match_live_option_for_target("Daily", "Unit", "Unit", opts)
+    assert m_unit is not None and m_unit["name"] == "Update Unit"
+
+    # Loose partial substring must NOT match when sub_tab is empty on older DLL
+    m_ambig = _match_live_option_for_target("Daily", "Skill Report I", "Skill Report", opts)
+    assert m_ambig is None

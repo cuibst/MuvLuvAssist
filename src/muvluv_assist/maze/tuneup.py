@@ -77,6 +77,48 @@ _KNOWN_SUBTAB_INDEX: dict[str, int] = {
     "agile": 2,
 }
 
+_DAILY_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
+    "disk": ("disk", "disc", "update disc"),
+    "disc": ("disk", "disc", "update disc"),
+    "update disc": ("disk", "disc", "update disc"),
+    "unit": ("unit", "update unit"),
+    "update unit": ("unit", "update unit"),
+}
+
+
+def _is_partial_ore_tab(tab: str) -> bool:
+    return tab in ("Artifacts", "Type Gear", "Mining")
+
+
+def _option_min_spend_cost(opt: dict[str, Any]) -> int | None:
+    cur_lv = opt.get("current_level")
+    max_lv = opt.get("max_level")
+    if (
+        isinstance(cur_lv, int)
+        and not isinstance(cur_lv, bool)
+        and isinstance(max_lv, int)
+        and not isinstance(max_lv, bool)
+        and max_lv > 0
+        and cur_lv >= max_lv
+    ):
+        return None
+    rem_lim = opt.get("remaining_limit")
+    if isinstance(rem_lim, int) and not isinstance(rem_lim, bool) and rem_lim <= 0:
+        return None
+    min_cost = opt.get("min_spend_cost")
+    if isinstance(min_cost, int) and not isinstance(min_cost, bool) and min_cost > 0:
+        return min_cost
+    if opt.get("allows_partial_ore") is True or opt.get("kind") in (
+        "artifact",
+        "type_gear",
+        "mining",
+    ):
+        return 1
+    cost_x1 = opt.get("cost_x1")
+    if isinstance(cost_x1, int) and not isinstance(cost_x1, bool) and cost_x1 > 0:
+        return cost_x1
+    return None
+
 
 @dataclass(frozen=True)
 class TuneUpCard:
@@ -87,6 +129,7 @@ class TuneUpCard:
     button_state: ButtonState
     button_xy: tuple[int, int]
     cost: int | None
+    button_path: str = ""
 
 
 def _validate_bgr(bgr: np.ndarray) -> np.ndarray:
@@ -198,12 +241,14 @@ def _match_card_rule(cards: list[TuneUpCard], item_name: str) -> TuneUpCard | No
     target = _normalize_card_title(item_name)
     if not target:
         return None
+    target_aliases = _DAILY_ITEM_ALIASES.get(target, (target,))
     for card in cards:
-        if _normalize_card_title(card.title) == target:
+        title = _normalize_card_title(card.title)
+        if title == target or title in target_aliases:
             return card
     for card in cards:
         title = _normalize_card_title(card.title)
-        if title and (target in title or title in target):
+        if title and any(alias in title or title in alias for alias in target_aliases):
             return card
     return None
 
@@ -338,13 +383,19 @@ class TuneUpSpender:
         if btn_color == "orange" or "lvmax" in btn_lower or "lv max" in btn_lower:
             return ("lvmax", None)
 
-        if btn_color == "disabled":
+        if btn_color == "disabled" or "disabled" in btn_lower:
             return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
+
+        if "enough" in btn_lower or "material" in btn_lower:
+            return ("not_enough", None)
+
+        if "use" in btn_lower and btn_color in ("white", "pink", "cyan"):
+            cost = self._read_card_cost(bgr, cost_box, btn_text)
+            if cost is None or cost > 0:
+                return ("action", cost)
 
         if (
             btn_color == "cyan"
-            or "enough" in btn_lower
-            or "material" in btn_lower
             or _is_cyan_under_toast(btn_crop)
         ):
             return ("not_enough", None)
@@ -360,11 +411,6 @@ class TuneUpSpender:
             or "purchase" in btn_lower
         ):
             return ("action", self._read_card_cost(bgr, cost_box, btn_text))
-
-        if btn_color == "white" and "use" in btn_lower:
-            cost = self._read_card_cost(bgr, cost_box, btn_text)
-            if cost is None or cost > 0:
-                return ("action", cost)
 
         return ("disabled", self._read_card_cost(bgr, cost_box, btn_text))
 
@@ -848,6 +894,93 @@ class TuneUpSpender:
         return self.read_multiplier(frame, live_state=state)
 
     @staticmethod
+    def _inspect_live_cards(
+        live_state: dict[str, Any] | None,
+        screen_size: tuple[int, int] | None = None,
+    ) -> list[TuneUpCard]:
+        """Parse active TuneUpStoreCardComponent snapshots from MemoryDB with Zero OCR."""
+        if not isinstance(live_state, dict):
+            return []
+        tu_store = (live_state.get("maze") or {}).get("tuneup_store")
+        if not isinstance(tu_store, dict) or not tu_store.get("active"):
+            return []
+        raw_cards = tu_store.get("cards")
+        if not isinstance(raw_cards, list) or not raw_cards:
+            return []
+
+        scale_x = 1.0
+        scale_y = 1.0
+        if (
+            screen_size is not None
+            and screen_size[0] > 0
+            and screen_size[1] > 0
+            and screen_size != CANONICAL_SIZE
+        ):
+            scale_x = CANONICAL_SIZE[0] / float(screen_size[0])
+            scale_y = CANONICAL_SIZE[1] / float(screen_size[1])
+
+        cards: list[TuneUpCard] = []
+        for raw in raw_cards:
+            if not isinstance(raw, dict):
+                continue
+            title = str(raw.get("name") or "").strip()
+            if not title:
+                continue
+            cur_lv = raw.get("current_level")
+            status_text = str(raw.get("status_text") or "").strip()
+            level_text = status_text or (
+                f"Lv{cur_lv}" if isinstance(cur_lv, int) and not isinstance(cur_lv, bool) else ""
+            )
+            is_max = bool(raw.get("is_max"))
+            disable_reason = str(raw.get("disable_reason") or "").strip().lower()
+            interactable = raw.get("interactable")
+
+            if is_max or disable_reason == "maxlevel":
+                button_state: ButtonState = "lvmax"
+            elif disable_reason == "shortage":
+                button_state = "not_enough"
+            elif disable_reason in ("overcost", "overstock"):
+                button_state = "disabled"
+            elif disable_reason in ("", "none") and interactable is not False:
+                button_state = "action"
+            else:
+                button_state = "disabled"
+
+            amount = raw.get("amount")
+            cost = (
+                amount
+                if isinstance(amount, int) and not isinstance(amount, bool) and amount > 0
+                else None
+            )
+            button_path = str(raw.get("button_path") or "").strip()
+            bx = raw.get("x")
+            by = raw.get("y")
+            if (
+                isinstance(bx, int)
+                and not isinstance(bx, bool)
+                and isinstance(by, int)
+                and not isinstance(by, bool)
+            ):
+                if scale_x != 1.0 or scale_y != 1.0:
+                    bx = int(round(bx * scale_x))
+                    by = int(round(by * scale_y))
+                button_xy = (bx, by)
+            else:
+                button_xy = (0, 0)
+
+            cards.append(
+                TuneUpCard(
+                    title=title,
+                    level_text=level_text,
+                    button_state=button_state,
+                    button_xy=button_xy,
+                    cost=cost,
+                    button_path=button_path,
+                )
+            )
+        return cards
+
+    @staticmethod
     def _match_live_option(
         rule: TuneUpRule,
         canonical_tab: str,
@@ -872,6 +1005,7 @@ class TuneUpSpender:
         want_sub = _norm_sub(rule.sub_tab or "") if rule.sub_tab else ""
         if not want_item:
             return None
+        want_aliases = _DAILY_ITEM_ALIASES.get(want_item, (want_item,))
 
         best: dict[str, Any] | None = None
         for opt in live_options:
@@ -882,13 +1016,20 @@ class TuneUpSpender:
             opt_name = _normalize_text(str(opt.get("name") or ""))
             if not opt_name:
                 continue
+            is_exact = opt_name == want_item or opt_name in want_aliases
             if want_sub:
                 opt_sub = _norm_sub(str(opt.get("sub_tab") or ""))
-                if not opt_sub or opt_sub != want_sub:
+                if opt_sub:
+                    if opt_sub != want_sub:
+                        continue
+                elif opt.get("kind") == "daily":
+                    if not is_exact:
+                        continue
+                else:
                     continue
-            if opt_name == want_item:
+            if is_exact:
                 return opt
-            if want_item in opt_name or opt_name in want_item:
+            if any(alias in opt_name or opt_name in alias for alias in want_aliases):
                 best = opt
         return best
 
@@ -971,11 +1112,12 @@ class TuneUpSpender:
                         f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (remaining_limit=0)"
                     )
                     continue
-                if isinstance(cost_x1, int) and cost_x1 > ore:
-                    if min_unaffordable is None or cost_x1 < min_unaffordable:
-                        min_unaffordable = cost_x1
+                min_spend_cost = _option_min_spend_cost(live_opt)
+                if min_spend_cost is not None and min_spend_cost > ore:
+                    if min_unaffordable is None or min_spend_cost < min_unaffordable:
+                        min_unaffordable = min_spend_cost
                     self.logger.debug(
-                        f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (cost={cost_x1} > Ore={ore})"
+                        f"[Tune-up] [MemoryDB] Pre-skipping {rule.item!r} (min_cost={min_spend_cost} > Ore={ore})"
                     )
                     continue
             elif self.tracker is not None and self.cfg.use_tracker:
@@ -987,11 +1129,12 @@ class TuneUpSpender:
                     target_level=rule.target_level,
                 ):
                     continue
-                known_cost = self.tracker.get_known_cost(canonical_tab, rule.sub_tab, rule.item)
-                if known_cost is not None and known_cost > ore:
-                    if min_unaffordable is None or known_cost < min_unaffordable:
-                        min_unaffordable = known_cost
-                    continue
+                if not _is_partial_ore_tab(canonical_tab):
+                    known_cost = self.tracker.get_known_cost(canonical_tab, rule.sub_tab, rule.item)
+                    if known_cost is not None and known_cost > ore:
+                        if min_unaffordable is None or known_cost < min_unaffordable:
+                            min_unaffordable = known_cost
+                        continue
 
             planned.append((rule, canonical_tab, rule_key))
         return (planned, min_unaffordable)
@@ -1148,13 +1291,9 @@ class TuneUpSpender:
                     )
                     if not (is_exhausted or is_maxed):
                         all_options_done = False
-                        cost_x1 = opt.get("cost_x1")
-                        if (
-                            isinstance(cost_x1, int)
-                            and not isinstance(cost_x1, bool)
-                            and cost_x1 > 0
-                        ):
-                            live_costs.append(cost_x1)
+                        opt_min_cost = _option_min_spend_cost(opt)
+                        if opt_min_cost is not None:
+                            live_costs.append(opt_min_cost)
                 if live_costs and min(live_costs) > ore:
                     return self._finish_with_done(
                         ore,
@@ -1227,7 +1366,11 @@ class TuneUpSpender:
                 )
                 continue
 
-            if self.tracker is not None and self.cfg.use_tracker:
+            if (
+                not _is_partial_ore_tab(canonical_tab)
+                and self.tracker is not None
+                and self.cfg.use_tracker
+            ):
                 known_cost = self.tracker.get_known_cost(canonical_tab, rule.sub_tab, rule.item)
                 if known_cost is not None and known_cost > ore:
                     self.logger.debug(
@@ -1369,7 +1512,8 @@ class TuneUpSpender:
             if not mult_ok:
                 continue
 
-            cards = self.inspect_cards(frame)
+            live_cards = self._inspect_live_cards(self._get_live_state(), screen_size=client_size)
+            cards = live_cards if live_cards else self.inspect_cards(frame)
             for card in cards:
                 if ore <= 0:
                     break
@@ -1442,11 +1586,8 @@ class TuneUpSpender:
                 and cur_lv >= rule.target_level
             ):
                 continue
-            if (
-                isinstance(cost_x1, int)
-                and not isinstance(cost_x1, bool)
-                and cost_x1 > ore
-            ):
+            min_spend_cost = _option_min_spend_cost(opt)
+            if min_spend_cost is not None and min_spend_cost > ore:
                 continue
             return True
 
@@ -1456,7 +1597,7 @@ class TuneUpSpender:
                     continue
                 cur_lv = opt.get("current_level")
                 max_lv = opt.get("max_level")
-                cost_x1 = opt.get("cost_x1")
+                min_spend_cost = _option_min_spend_cost(opt)
                 if (
                     isinstance(cur_lv, int)
                     and not isinstance(cur_lv, bool)
@@ -1464,11 +1605,7 @@ class TuneUpSpender:
                     and not isinstance(max_lv, bool)
                     and max_lv > 0
                     and cur_lv < max_lv
-                    and not (
-                        isinstance(cost_x1, int)
-                        and not isinstance(cost_x1, bool)
-                        and cost_x1 > ore
-                    )
+                    and not (min_spend_cost is not None and min_spend_cost > ore)
                 ):
                     return True
         return False
@@ -1522,8 +1659,10 @@ class TuneUpSpender:
         last_level: str | None = None
 
         while clicks_on_item < self.cfg.max_clicks_per_item and ore > 0:
-            cards = self.inspect_cards(frame)
-            latest_ore = self._read_live_ore(frame)
+            live_state = self._get_live_state()
+            live_cards = self._inspect_live_cards(live_state, screen_size=client_size)
+            cards = live_cards if live_cards else self.inspect_cards(frame)
+            latest_ore = self._read_live_ore(frame, live_state=live_state)
             if latest_ore is not None:
                 ore = latest_ore
             if ore <= 0:
@@ -1590,7 +1729,11 @@ class TuneUpSpender:
                 )
                 break
 
-            insufficient_cost = card.cost is not None and card.cost > ore
+            insufficient_cost = (
+                not _is_partial_ore_tab(canonical_tab)
+                and card.cost is not None
+                and card.cost > ore
+            )
             if card.button_state == "not_enough" or insufficient_cost:
                 cur_mult = self._read_live_multiplier(frame)
                 can_step_down = (
@@ -1620,9 +1763,33 @@ class TuneUpSpender:
                 )
                 break
 
-            clicked, next_frame = self._click_and_capture(
-                hwnd, card.button_xy, client_size, capture_fn
-            )
+            if card.button_path and hasattr(self.input_ctrl, "click_button"):
+                clicked = bool(
+                    self.input_ctrl.click_button(
+                        card.button_path, card.button_xy, client_size
+                    )
+                )
+                if not clicked:
+                    cooldown_sec = float(
+                        getattr(self.input_ctrl, "cooldown_sec", 0.0) or 0.0
+                    )
+                    if self._settle_sec > 0.0 or cooldown_sec > 0.0:
+                        self._sleep(max(0.25, self._settle_sec, cooldown_sec + 0.05))
+                        clicked = bool(
+                            self.input_ctrl.click_button(
+                                card.button_path, card.button_xy, client_size
+                            )
+                        )
+                if clicked:
+                    if self._settle_sec > 0.0:
+                        self._sleep(self._settle_sec)
+                    next_frame = self._capture(capture_fn)
+                else:
+                    next_frame = None
+            else:
+                clicked, next_frame = self._click_and_capture(
+                    hwnd, card.button_xy, client_size, capture_fn
+                )
             if not clicked:
                 self.logger.debug(
                     f"[Tune-up] Click suppressed on {card.title} at {card.button_xy}"
@@ -1645,12 +1812,16 @@ class TuneUpSpender:
                     return -1
                 frame = refreshed
 
-            post_ore = self.read_ore(frame)
+            post_ore = self._read_live_ore(frame)
             if post_ore is not None:
                 ore = post_ore
 
         if clicks_on_item > 0 and (ore <= 0 or clicks_on_item >= self.cfg.max_clicks_per_item):
-            final_card = _match_card_rule(self.inspect_cards(frame), rule.item)
+            final_cards = (
+                self._inspect_live_cards(self._get_live_state(), screen_size=client_size)
+                or self.inspect_cards(frame)
+            )
+            final_card = _match_card_rule(final_cards, rule.item)
             if final_card is not None and final_card.level_text:
                 last_level = final_card.level_text
 

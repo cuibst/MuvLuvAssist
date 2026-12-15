@@ -642,7 +642,17 @@ def resolve_ui_graph(
     in_battle = bool((state_payload or {}).get("in_battle", False))
     active_screen = str(ui_payload.get("active_screen") or "").lower()
     active_screen_norm = normalize_nav_key(ui_payload.get("active_screen"))
-    maze_phase = str(((state_payload or {}).get("maze") or {}).get("phase") or "")
+    maze_state = (state_payload or {}).get("maze") or {}
+    maze_phase = str(maze_state.get("phase") or "")
+    tu_store = maze_state.get("tuneup_store") if isinstance(maze_state, dict) else None
+    stale_tuneup = maze_phase == "TuneUp" and (
+        "prepare" in mapped
+        or (
+            isinstance(tu_store, dict)
+            and tu_store.get("active") is False
+            and "done" not in mapped
+        )
+    )
 
     raw_outcome = (state_payload or {}).get("last_battle_outcome")
     if raw_outcome is None:
@@ -704,7 +714,13 @@ def resolve_ui_graph(
         norm_active_node is not None and norm_active_node in _NODE_TO_SCREEN_STATE
     ):
         if norm_active_node == "Maze":
-            if "skip" not in mapped and (ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES):
+            if "prepare" in mapped and (maze_phase in ("", "NoActiveMaze") or stale_tuneup):
+                inferred_state, inferred_node_id = ScreenState.LOBBY, "MazeTop"
+            elif (
+                "skip" not in mapped
+                and not stale_tuneup
+                and (ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES)
+            ):
                 inferred_state, inferred_node_id = _resolve_maze_phase(
                     maze_phase,
                     mapped,
@@ -774,7 +790,7 @@ def resolve_ui_graph(
     elif "explore" in mapped or "sim_deploy" in mapped or ctx.has_auto_party:
         inferred_state = ScreenState.QUEST_PREP
         inferred_node_id = "AutoPartyWindow" if ctx.has_auto_party else "QuestPreparation"
-    elif ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES:
+    elif not stale_tuneup and (ctx.has_outcome_container or maze_phase in _MAZE_PHASE_NODES):
         inferred_state, inferred_node_id = _resolve_maze_phase(
             maze_phase,
             mapped,

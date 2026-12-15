@@ -930,3 +930,92 @@ def test_maze_runner_multi_option_route_zero_ocr_and_older_dll_fallback(tmp_path
         assert len(inp_fb.client_clicks) == 1
     finally:
         logger_fb_old.close()
+
+
+def test_select_route_enriches_missing_card_coords_from_live_ui_rputemapcard_buttons(
+    tmp_path: Path,
+) -> None:
+    """When route_options lack x/y/button_path, live /ui RputeMapCard BackImage buttons drive Zero-OCR click."""
+    route_ui = {
+        "ok": True,
+        "active_screen": "Maze",
+        "screen_width": 1920,
+        "screen_height": 1013,
+        "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+        "buttons": [
+            {
+                "name": "BackImage",
+                "path": "Container/Layout/BottomRputeMapCard Variant/BackImage",
+                "text": "RISKY_BATTLE",
+                "x": 1100,
+                "y": 689,
+                "interactable": True,
+            },
+            {
+                "name": "BackImage",
+                "path": "Container/Layout/TopRputeMapCard/BackImage",
+                "text": "BATTLE",
+                "x": 1100,
+                "y": 234,
+                "interactable": True,
+            },
+            {
+                "name": "BackImage",
+                "path": "Container/Layout/CenterRputeMapCard Variant/BackImage",
+                "text": "EVENT",
+                "x": 1100,
+                "y": 461,
+                "interactable": True,
+            },
+            {
+                "name": "SelectRouteButton",
+                "path": "SafeArea/RouteSelection/Footer/SelectRouteButton",
+                "text": "Select Route",
+                "x": 1697,
+                "y": 924,
+                "interactable": True,
+            },
+        ],
+    }
+    route_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {
+            "phase": "RouteSelection",
+            "area": 120,
+            "ore": 50,
+            "min_hp_pct": 100,
+            "route_options": [
+                {"option_id": 1, "type": "Battle", "x": None, "y": None, "button_path": None},
+                {"option_id": 2, "type": "Event", "x": None, "y": None, "button_path": None},
+                {"option_id": 3, "type": "RiskyBattle", "x": None, "y": None, "button_path": None},
+            ],
+        },
+    }
+    inp = _MockBridgeInput(ui_sequence=[route_ui], state_sequence=[route_state])
+    win = _NoopWindowController()
+    ocr = _FakeOcr()
+    logger = AssistLogger(tmp_path / "route_ui_rputemapcard_fallback")
+    try:
+        cfg = AppConfig(
+            window=WindowConfig(screenshot_interval_sec=0.0),
+            route=RouteConfig(priority=["EVENT", "BATTLE"], smart_risk_routing=False),
+        )
+        runner = MazeRunner(
+            cfg,
+            win,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.step_once()
+        assert res == "Route select EVENT"
+        assert win.capture_calls == 0
+        assert ocr.calls == 0
+        assert len(inp.button_clicks) == 1
+        assert inp.button_clicks[0][0] == "Container/Layout/CenterRputeMapCard Variant/BackImage"
+        assert inp.button_clicks[0][1] == (1100, 461)
+    finally:
+        logger.close()

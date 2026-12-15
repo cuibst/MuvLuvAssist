@@ -74,7 +74,7 @@ def _make_logger(tmp_path: Path) -> AssistLogger:
 def test_load_default_graph_and_shortest_path_between_daily_hubs() -> None:
     graph = NavigationGraph.load_default()
     assert len(graph.nodes) == 51
-    assert len(graph.edges) == 137
+    assert len(graph.edges) == 139
     assert isinstance(graph.nodes["Home"], NavNode)
     assert isinstance(graph.edges[0], NavEdge)
 
@@ -707,3 +707,222 @@ def test_main_quest_and_scenario_graph_edges() -> None:
     assert ("QuestPreparation", "main_quest_start") in mq_out
     assert ("Scenario", "main_quest_start") in mq_out
     assert ("QuestTop", "quest_tab") not in mq_out
+
+
+def test_simulate_stage_selection_back_path_and_live_ui_gated_exclusion(tmp_path: Path) -> None:
+    graph = NavigationGraph.load_default()
+
+    # SimulateStageSelection has NO FooterUi tabs; back -> Simulate -> back -> QuestTop (cost 2)
+    # is preferred over home_header -> Home -> quest_tab -> QuestTop (cost 3).
+    path_to_quest = graph.shortest_path("SimulateStageSelection", "QuestTop")
+    assert path_to_quest is not None
+    assert [(e.src, e.dst, e.role) for e in path_to_quest] == [
+        ("SimulateStageSelection", "Simulate", "back"),
+        ("Simulate", "QuestTop", "back"),
+    ]
+    sim_stage_out_roles = {e.role for e in graph.edges if e.src == "SimulateStageSelection"}
+    assert "home_tab" not in sim_stage_out_roles
+    assert "quest_tab" not in sim_stage_out_roles
+    assert {"back", "home_header", "sim_ready"} <= sim_stage_out_roles
+
+    # Simulate, SchoolTacticalExercise, and MazeTop also expose home_header -> Home
+    for hub in ("Simulate", "SchoolTacticalExercise", "MazeTop"):
+        assert any(
+            e.src == hub and e.dst == "Home" and e.role == "home_header" and e.cost == 2
+            for e in graph.edges
+        )
+
+    # MazeTop supports both PreparationButtonContainer/Button Variant Preparation (1) and PreparationButton
+    maze_top_node = graph.nodes["MazeTop"]
+    assert "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)" in maze_top_node.signature_paths
+    assert "Panel/Buttons/PreparationButton" in maze_top_node.signature_paths
+
+    # NavigationGraph.shortest_path respects excluded_first_edges
+    alt_path = graph.shortest_path(
+        "SimulateStageSelection",
+        "QuestTop",
+        excluded_first_edges={
+            ("SimulateStageSelection", "Simulate", "back"),
+            ("SimulateStageSelection", "QuestPreparation", "sim_ready"),
+        },
+    )
+    assert alt_path is not None
+    assert [(e.src, e.dst, e.role) for e in alt_path] == [
+        ("SimulateStageSelection", "Home", "home_header"),
+        ("Home", "QuestTop", "quest_tab"),
+    ]
+
+    # Live-UI-gated edge exclusion in ScreenNavigator:
+    # Even if a custom graph still had a phantom quest_tab edge on SimulateStageSelection,
+    # live /ui without QuestButton excludes it and uses real BackButton / home_header.
+    custom_graph = NavigationGraph(
+        nodes={
+            "SimulateStageSelection": graph.nodes["SimulateStageSelection"],
+            "Simulate": graph.nodes["Simulate"],
+            "Home": graph.nodes["Home"],
+            "QuestTop": graph.nodes["QuestTop"],
+        },
+        edges=(
+            NavEdge(
+                src="SimulateStageSelection",
+                dst="QuestTop",
+                role="quest_tab",
+                button_path="FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                fallback_xy=(1147, 946),
+                cost=1,
+                kind="tab",
+            ),
+            NavEdge(
+                src="SimulateStageSelection",
+                dst="Home",
+                role="home_header",
+                button_path="Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+                fallback_xy=(1652, 51),
+                cost=2,
+                kind="tab",
+            ),
+            NavEdge(
+                src="Home",
+                dst="QuestTop",
+                role="quest_tab",
+                button_path="FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                fallback_xy=(1147, 946),
+                cost=1,
+                kind="tab",
+            ),
+        ),
+    )
+    logger = _make_logger(tmp_path)
+    try:
+        spy = SpyBridgeInput()
+        nav = ScreenNavigator(custom_graph, spy, logger)
+        loc_with_header = ResolvedLocation(
+            node_id="SimulateStageSelection",
+            screen_state=ScreenState.SIM_STAGE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.SIM_STAGE,
+                node_id="SimulateStageSelection",
+                buttons={"back": (83, 56), "home_header": (1652, 51)},
+                button_paths={
+                    "back": "HeaderUi/LeftTop/Title/BackButton",
+                    "home_header": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+                },
+            ),
+        )
+        res = nav.step_toward("QuestTop", loc_with_header, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res.status == NavStatus.STEPPED
+        assert res.edge is not None and res.edge.role == "home_header"
+        assert spy.button_clicks[-1][0] == "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home"
+
+        # When ALL graph edges are absent in live UI while a safe unwind button (back) exists,
+        # navigator unwinds via back instead of clicking empty phantom edge space.
+        phantom_only_graph = NavigationGraph(
+            nodes={
+                "SimulateStageSelection": graph.nodes["SimulateStageSelection"],
+                "QuestTop": graph.nodes["QuestTop"],
+            },
+            edges=(
+                NavEdge(
+                    src="SimulateStageSelection",
+                    dst="QuestTop",
+                    role="quest_tab",
+                    button_path="FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
+                    fallback_xy=(1147, 946),
+                    cost=1,
+                    kind="tab",
+                ),
+            ),
+        )
+        spy2 = SpyBridgeInput()
+        nav2 = ScreenNavigator(phantom_only_graph, spy2, logger)
+        loc_back_only = ResolvedLocation(
+            node_id="SimulateStageSelection",
+            screen_state=ScreenState.SIM_STAGE,
+            ui_match=UiNodeMatch(
+                state=ScreenState.SIM_STAGE,
+                node_id="SimulateStageSelection",
+                buttons={"back": (83, 56)},
+                button_paths={"back": "HeaderUi/LeftTop/Title/BackButton"},
+            ),
+        )
+        res2 = nav2.step_toward("QuestTop", loc_back_only, hwnd=101, client_size=CANONICAL_SIZE)
+        assert res2.status == NavStatus.STEPPED
+        assert res2.action == "unwind:back"
+        assert spy2.button_clicks[-1][0] == "HeaderUi/LeftTop/Title/BackButton"
+    finally:
+        logger.close()
+
+
+def test_resolve_ui_graph_maze_lobby_and_stale_tuneup_guard() -> None:
+    lobby_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+        "buttons": [
+            {
+                "name": "Button Variant Preparation (1)",
+                "path": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+                "text": "Prepare",
+                "x": 1669,
+                "y": 835,
+                "interactable": True,
+            }
+        ],
+    }
+
+    # 1. GameUi/Maze + NoActiveMaze + prepare -> LOBBY / MazeTop
+    m_lobby = resolve_ui_graph(lobby_ui, {"ok": True, "maze": {"phase": "NoActiveMaze"}})
+    assert m_lobby.state == ScreenState.LOBBY
+    assert m_lobby.node_id == "MazeTop"
+    assert m_lobby.buttons["prepare"] == (1669, 835)
+
+    # 2. Stale phase="TuneUp" while back on Maze Lobby (prepare button present, tuneup_store inactive/None)
+    m_stale_prepare = resolve_ui_graph(
+        lobby_ui,
+        {"ok": True, "maze": {"phase": "TuneUp", "tuneup_store": None}},
+    )
+    assert m_stale_prepare.state == ScreenState.LOBBY
+    assert m_stale_prepare.node_id == "MazeTop"
+
+    # 3. Stale phase="TuneUp" with tuneup_store.active=False and no done button -> NOT TUNE_UP
+    m_stale_inactive = resolve_ui_graph(
+        {
+            "ok": True,
+            "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+            "buttons": [],
+        },
+        {"ok": True, "maze": {"phase": "TuneUp", "tuneup_store": {"active": False}}},
+    )
+    assert m_stale_inactive.state != ScreenState.TUNE_UP
+
+    # 4. Normal active MazeTuneUp still resolves to TUNE_UP / MazeTuneUp
+    m_active_tu = resolve_ui_graph(
+        {
+            "ok": True,
+            "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+            "buttons": [
+                {
+                    "name": "DoneButton",
+                    "path": "SafeArea/GameUi/Maze/TuneUp/DoneButton",
+                    "text": "Done",
+                    "x": 1755,
+                    "y": 931,
+                    "interactable": True,
+                }
+            ],
+        },
+        {"ok": True, "maze": {"phase": "TuneUp", "tuneup_store": {"active": True}}},
+    )
+    assert m_active_tu.state == ScreenState.TUNE_UP
+    assert m_active_tu.node_id == "MazeTuneUp"
+
+    # 5. Legacy unit tests with maze.phase == "TuneUp" and no prepare button still resolve to TUNE_UP
+    m_legacy_tu = resolve_ui_graph(
+        {
+            "ok": True,
+            "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+            "buttons": [],
+        },
+        {"ok": True, "maze": {"phase": "TuneUp"}},
+    )
+    assert m_legacy_tu.state == ScreenState.TUNE_UP
+    assert m_legacy_tu.node_id == "MazeTuneUp"

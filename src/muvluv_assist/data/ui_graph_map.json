@@ -1333,6 +1333,15 @@
           "canvas_order": 0
         },
         {
+          "role": "home_header",
+          "name": "Scale Button Variant Home",
+          "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+          "text": "",
+          "x": 1652,
+          "y": 51,
+          "canvas_order": 11
+        },
+        {
           "role": "quest_tab",
           "name": "QuestButton",
           "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
@@ -1403,27 +1412,18 @@
           "name": "BackButton",
           "path": "HeaderUi/LeftTop/Title/BackButton",
           "text": "",
-          "x": 70,
-          "y": 50,
-          "canvas_order": 0
+          "x": 83,
+          "y": 56,
+          "canvas_order": 11
         },
         {
-          "role": "home_tab",
-          "name": "HomeButton",
-          "path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
-          "text": "Home",
-          "x": 682,
-          "y": 946,
-          "canvas_order": 0
-        },
-        {
-          "role": "quest_tab",
-          "name": "QuestButton",
-          "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-          "text": "Quest",
-          "x": 1147,
-          "y": 946,
-          "canvas_order": 0
+          "role": "home_header",
+          "name": "Scale Button Variant Home",
+          "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+          "text": "",
+          "x": 1652,
+          "y": 51,
+          "canvas_order": 11
         },
         {
           "role": "sim_ready",
@@ -1464,6 +1464,15 @@
           "x": 682,
           "y": 946,
           "canvas_order": 0
+        },
+        {
+          "role": "home_header",
+          "name": "Scale Button Variant Home",
+          "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+          "text": "",
+          "x": 1652,
+          "y": 51,
+          "canvas_order": 11
         },
         {
           "role": "quest_tab",
@@ -1531,6 +1540,7 @@
       "nav_key": "MazeTop",
       "scene": "Home",
       "signature_paths": [
+        "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
         "Panel/Buttons/PreparationButton"
       ],
       "buttons": [
@@ -1553,12 +1563,30 @@
           "canvas_order": 0
         },
         {
+          "role": "home_header",
+          "name": "Scale Button Variant Home",
+          "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+          "text": "",
+          "x": 1652,
+          "y": 51,
+          "canvas_order": 11
+        },
+        {
           "role": "quest_tab",
           "name": "QuestButton",
           "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
           "text": "Quest",
           "x": 1147,
           "y": 946,
+          "canvas_order": 0
+        },
+        {
+          "role": "prepare",
+          "name": "Button Variant Preparation (1)",
+          "path": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
+          "text": "Prepare",
+          "x": 1669,
+          "y": 835,
           "canvas_order": 0
         },
         {
@@ -13281,6 +13309,18 @@
     },
     {
       "from": "Simulate",
+      "to": "Home",
+      "role": "home_header",
+      "button_path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+      "fallback_xy": [
+        1652,
+        51
+      ],
+      "cost": 2,
+      "kind": "tab"
+    },
+    {
+      "from": "Simulate",
       "to": "QuestTop",
       "role": "quest_tab",
       "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
@@ -13309,8 +13349,8 @@
       "role": "back",
       "button_path": "HeaderUi/LeftTop/Title/BackButton",
       "fallback_xy": [
-        70,
-        50
+        83,
+        56
       ],
       "cost": 1,
       "kind": "back"
@@ -13318,25 +13358,13 @@
     {
       "from": "SimulateStageSelection",
       "to": "Home",
-      "role": "home_tab",
-      "button_path": "FooterUi/FooterFrame/HomeButtonContainer/HomeButton",
+      "role": "home_header",
+      "button_path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
       "fallback_xy": [
-        682,
-        946
+        1652,
+        51
       ],
-      "cost": 1,
-      "kind": "tab"
-    },
-    {
-      "from": "SimulateStageSelection",
-      "to": "QuestTop",
-      "role": "quest_tab",
-      "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-      "fallback_xy": [
-        1147,
-        946
-      ],
-      "cost": 1,
+      "cost": 2,
       "kind": "tab"
     },
     {
@@ -13373,6 +13401,18 @@
         946
       ],
       "cost": 1,
+      "kind": "tab"
+    },
+    {
+      "from": "SchoolTacticalExercise",
+      "to": "Home",
+      "role": "home_header",
+      "button_path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+      "fallback_xy": [
+        1652,
+        51
+      ],
+      "cost": 2,
       "kind": "tab"
     },
     {
@@ -13449,6 +13489,18 @@
     },
     {
       "from": "MazeTop",
+      "to": "Home",
+      "role": "home_header",
+      "button_path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+      "fallback_xy": [
+        1652,
+        51
+      ],
+      "cost": 2,
+      "kind": "tab"
+    },
+    {
+      "from": "MazeTop",
       "to": "QuestTop",
       "role": "quest_tab",
       "button_path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
@@ -13463,10 +13515,10 @@
       "from": "MazeTop",
       "to": "QuestPreparation",
       "role": "prepare",
-      "button_path": "Panel/Buttons/PreparationButton",
+      "button_path": "Panel/Buttons/PreparationButtonContainer/Button Variant Preparation (1)",
       "fallback_xy": [
-        1720,
-        830
+        1669,
+        835
       ],
       "cost": 1,
       "kind": "forward"

@@ -503,7 +503,7 @@ def test_daily_routine_cross_phase_handoff_from_sim_stage_and_exercises_to_maze(
         assert summary["cancelled"] is False
         assert summary["phases"] == ["simulation", "exercises", "maze_dive"]
         assert inp.canonical_points == [
-            (682, 946),   # _return_to_hub: SIM_STAGE -> Home (1-hop home_tab)
+            (72, 52),     # _return_to_hub: SIM_STAGE -> Simulate (back)
             (72, 52),     # _return_to_hub: SIM_HUB -> Quest
             (1480, 605),  # ExercisesRunner: Quest -> TacticExercises
             (72, 52),     # _return_to_hub: EXERCISES -> Quest

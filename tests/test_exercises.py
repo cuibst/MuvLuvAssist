@@ -1166,16 +1166,36 @@ def test_exercises_runner_routes_from_sim_stage(
                 "name": "BackButton",
                 "path": "HeaderUi/LeftTop/Title/BackButton",
                 "text": "",
-                "x": 70,
-                "y": 50,
+                "x": 83,
+                "y": 56,
                 "interactable": True,
             },
             {
-                "name": "QuestButton",
-                "path": "FooterUi/FooterFrame/QuestButtonContainer/QuestButton",
-                "text": "Quest",
-                "x": 1147,
-                "y": 946,
+                "name": "Scale Button Variant Home",
+                "path": "Layout/Menu/HomeButtonConatiner/Scale Button Variant Home",
+                "text": "",
+                "x": 1652,
+                "y": 51,
+                "interactable": True,
+            },
+        ],
+    }
+    sim_hub_ui = {
+        "ok": True,
+        "nav": {
+            "in_transition": False,
+            "active_node": "GameUi/Simulate",
+            "active_window": None,
+            "ui_stack": [{"type": "Scene", "key": "Home"}, {"type": "Component", "key": "GameUi/Simulate"}],
+            "window_stack": [],
+        },
+        "buttons": [
+            {
+                "name": "BackButton",
+                "path": "HeaderUi/LeftTop/Title/BackButton",
+                "text": "",
+                "x": 70,
+                "y": 50,
                 "interactable": True,
             },
             {
@@ -1189,8 +1209,8 @@ def test_exercises_runner_routes_from_sim_stage(
         ],
     }
     blank = Image.new("RGB", CANONICAL_SIZE, (22, 46, 98))
-    uis = [sim_stage_ui, _quest_ui(), _exercises_ui()]
-    win_ctrl = FakeWindowController([blank, blank, blank])
+    uis = [sim_stage_ui, sim_hub_ui, _quest_ui(), _exercises_ui()]
+    win_ctrl = FakeWindowController([blank, blank, blank, blank])
     inp = ScriptedBridgeInput(
         on_click=lambda _xy: win_ctrl.advance(),
         state_fn=lambda: {"ok": True, "in_battle": False, "exercises": {"attempts_left": 1}},
@@ -1210,10 +1230,12 @@ def test_exercises_runner_routes_from_sim_stage(
         res1 = runner.step_once()
         assert res1.startswith("Nav -> ")
         res2 = runner.step_once()
-        assert res2 == "Nav -> TacticExercises"
+        assert res2.startswith("Nav -> ")
         res3 = runner.step_once()
-        assert res3 == "Exercises -> Ready"
-        assert inp.canonical_points == [(1147, 946), (1480, 605), (1700, 835)]
+        assert res3 == "Nav -> TacticExercises"
+        res4 = runner.step_once()
+        assert res4 == "Exercises -> Ready"
+        assert inp.canonical_points == [(83, 56), (70, 50), (1480, 605), (1700, 835)]
     finally:
         logger.close()
 

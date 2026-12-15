@@ -205,6 +205,7 @@ class NavigationGraph:
         dst: str | set[str] | frozenset[str],
         *,
         allowed_kinds: set[str] | None = None,
+        excluded_first_edges: set[tuple[str, str, str]] | frozenset[tuple[str, str, str]] | None = None,
     ) -> list[NavEdge] | None:
         """Compute minimum-cost path from `src` to `dst` using Dijkstra."""
         targets = {dst} if isinstance(dst, str) else set(dst)
@@ -236,6 +237,12 @@ class NavigationGraph:
                 continue
 
             for edge in self._outgoing.get(node, ()):
+                if (
+                    excluded_first_edges
+                    and node == src
+                    and (edge.src, edge.dst, edge.role) in excluded_first_edges
+                ):
+                    continue
                 if allowed_kinds is not None and edge.kind not in allowed_kinds:
                     continue
                 if self.is_active_run_barrier(edge.dst) and edge.dst not in targets:
