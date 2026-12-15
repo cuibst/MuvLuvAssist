@@ -946,10 +946,10 @@ class TuneUpSpender:
             else:
                 button_state = "disabled"
 
-            amount = raw.get("amount")
+            raw_cost = raw.get("cost")
             cost = (
-                amount
-                if isinstance(amount, int) and not isinstance(amount, bool) and amount > 0
+                raw_cost
+                if isinstance(raw_cost, int) and not isinstance(raw_cost, bool) and raw_cost > 0
                 else None
             )
             button_path = str(raw.get("button_path") or "").strip()
