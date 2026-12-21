@@ -13,10 +13,15 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.maze.runner import MazeRunner
 from muvluv_assist.maze.states import classify_screen
 from muvluv_assist.maze.tuneup import TuneUpSpender, _detect_active_tab
+from muvluv_assist.native_bridge import ensure_native_bridge_attached
 from muvluv_assist.paths import default_config_path, default_log_dir
 from muvluv_assist.vision.ocr import OcrEngine
 from muvluv_assist.vision.roi import pil_to_bgr
-from muvluv_assist.win32.input import DryRunInputController, FgFlashInputController
+from muvluv_assist.win32.input import (
+    DirectBridgeInputController,
+    DryRunInputController,
+    FgFlashInputController,
+)
 from muvluv_assist.win32.window import GameWindowController
 
 
@@ -162,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg.window.dry_run = True
 
     logger = AssistLogger(log_dir, verbose=args.verbose)
+    bridge_ctrl: DirectBridgeInputController | None = None
     try:
         window_ctrl = GameWindowController(cfg.window)
         ocr = OcrEngine()
@@ -187,13 +193,42 @@ def main(argv: list[str] | None = None) -> int:
             )
             mode_label = "DRY-RUN"
         else:
-            input_ctrl = FgFlashInputController(
-                cooldown_sec=cfg.window.click_cooldown_sec,
-                mouse_down_ms=cfg.window.mouse_down_ms,
-                canonical_size=cfg.window.canonical_size,
-                pre_click_settle_ms=cfg.window.pre_click_settle_ms,
-                post_click_settle_ms=cfg.window.post_click_settle_ms,
-            )
+            exec_mode = getattr(cfg.window, "execution_mode", "semi_background")
+            if exec_mode == "direct_bridge":
+                if getattr(cfg.window, "native_attach", True):
+                    attach_res = ensure_native_bridge_attached(
+                        bridge_url=cfg.window.bridge_url,
+                        process_name=cfg.window.process_name,
+                        delivery_mode=cfg.window.native_delivery_mode,
+                        loader_dir=cfg.window.native_loader_dir,
+                    )
+                    if attach_res.ok:
+                        logger.status(f"[NativeBridge] {attach_res.message}")
+                    else:
+                        logger.status(f"[NativeBridge] Attach warning: {attach_res.message}")
+                bridge_ctrl = DirectBridgeInputController(
+                    cooldown_sec=cfg.window.click_cooldown_sec,
+                    mouse_down_ms=cfg.window.mouse_down_ms,
+                    canonical_size=cfg.window.canonical_size,
+                    bridge_url=cfg.window.bridge_url,
+                    timeout_sec=cfg.window.bridge_timeout_sec,
+                )
+                input_ctrl = bridge_ctrl
+                try:
+                    bridge_ctrl.apply_battle_config(
+                        cfg.window.bypass_skip_lock,
+                        cfg.window.battle_time_scale,
+                    )
+                except Exception:
+                    pass
+            else:
+                input_ctrl = FgFlashInputController(
+                    cooldown_sec=cfg.window.click_cooldown_sec,
+                    mouse_down_ms=cfg.window.mouse_down_ms,
+                    canonical_size=cfg.window.canonical_size,
+                    pre_click_settle_ms=cfg.window.pre_click_settle_ms,
+                    post_click_settle_ms=cfg.window.post_click_settle_ms,
+                )
             mode_label = "LIVE"
 
         logger.status(
@@ -206,6 +241,11 @@ def main(argv: list[str] | None = None) -> int:
         runner.run_loop(max_steps=1 if effective_dry_run else None)
         return 0
     finally:
+        if bridge_ctrl is not None:
+            try:
+                bridge_ctrl.apply_battle_config(cfg.window.bypass_skip_lock, 1.0)
+            except Exception:
+                pass
         logger.close()
 
 

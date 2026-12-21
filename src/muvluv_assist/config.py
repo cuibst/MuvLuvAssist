@@ -25,6 +25,7 @@ VALID_SIM_TOWERS = (
 VALID_SIM_FORMATIONS = ("none", "attack", "defense", "balance")
 VALID_EXERCISE_DIFFICULTIES = ("highest", "normal", "hard", "expert", "legend", "endless")
 VALID_MAIN_QUEST_MODES = ("normal", "hard", "normal_then_hard", "hard_then_normal")
+VALID_NATIVE_DELIVERY_MODES = ("manual_map", "standard")
 VALID_MAZE_ROUTE_TYPES = (
     "BATTLE",
     "RISKY_BATTLE",
@@ -75,6 +76,9 @@ class WindowConfig:
     idle_max_wait_ms: int = 1500
     bridge_url: str = "http://127.0.0.1:8766"
     bridge_timeout_sec: float = 1.5
+    native_attach: bool = True
+    native_delivery_mode: str = "manual_map"
+    native_loader_dir: str = ""
     bypass_skip_lock: bool = False
     battle_time_scale: float = 1.0
     min_battle_interval_sec: float = 3.0
@@ -434,6 +438,11 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError("window.mouse_down_ms must be positive")
     if cfg.window.pre_click_settle_ms < 0 or cfg.window.post_click_settle_ms < 0:
         raise ValueError("window pre/post_click_settle_ms must be non-negative")
+    if cfg.window.native_delivery_mode not in VALID_NATIVE_DELIVERY_MODES:
+        raise ValueError(
+            f"Invalid window.native_delivery_mode {cfg.window.native_delivery_mode!r}; "
+            f"expected one of {VALID_NATIVE_DELIVERY_MODES}"
+        )
 
     if cfg.start_area.mode not in VALID_START_AREA_MODES:
         raise ValueError(

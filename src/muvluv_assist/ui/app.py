@@ -67,6 +67,10 @@ from muvluv_assist.logging_setup import AssistLogger
 from muvluv_assist.main_quest.runner import MainQuestRunner
 from muvluv_assist.maze.runner import MazeRunner, make_win32_hotkey_checker, resolve_hotkey_vk
 from muvluv_assist.maze.tuneup_tracker import TuneUpTracker
+from muvluv_assist.native_bridge import (
+    detach_native_bridge,
+    ensure_native_bridge_attached,
+)
 from muvluv_assist.paths import default_config_path, default_log_dir, find_resource
 from muvluv_assist.simulation.runner import SimulationRunner
 from muvluv_assist.ui.theme import (
@@ -567,6 +571,17 @@ class MazeWorker(QThread):
             else:
                 exec_mode = getattr(self.cfg.window, "execution_mode", "semi_background")
                 if exec_mode == "direct_bridge":
+                    if getattr(self.cfg.window, "native_attach", True):
+                        attach_res = ensure_native_bridge_attached(
+                            bridge_url=self.cfg.window.bridge_url,
+                            process_name=self.cfg.window.process_name,
+                            delivery_mode=self.cfg.window.native_delivery_mode,
+                            loader_dir=self.cfg.window.native_loader_dir,
+                        )
+                        if attach_res.ok:
+                            logger.status(f"[NativeBridge] {attach_res.message}")
+                        else:
+                            logger.status(f"[NativeBridge] Attach warning: {attach_res.message}")
                     bridge_ctrl = DirectBridgeInputController(
                         cooldown_sec=self.cfg.window.click_cooldown_sec,
                         mouse_down_ms=self.cfg.window.mouse_down_ms,
@@ -1207,9 +1222,26 @@ class MainWindow(QMainWindow):
         self.main_status_lbl.setText("Refreshing MemoryDB status...")
         bridge_url = self.cfg.window.bridge_url
         timeout_sec = min(1.0, float(self.cfg.window.bridge_timeout_sec))
+        native_attach = bool(getattr(self.cfg.window, "native_attach", True))
+        process_name = self.cfg.window.process_name
+        delivery_mode = self.cfg.window.native_delivery_mode
+        loader_dir = self.cfg.window.native_loader_dir
 
         def _fetch() -> None:
             state: dict | None = None
+            if native_attach:
+                attach_res = ensure_native_bridge_attached(
+                    bridge_url=bridge_url,
+                    process_name=process_name,
+                    delivery_mode=delivery_mode,
+                    loader_dir=loader_dir,
+                )
+                if not attach_res.already_attached:
+                    level = "INFO" if attach_res.ok else "WARN"
+                    try:
+                        self.rdp_log_signal.emit(f"[{level}] [NativeBridge] {attach_res.message}")
+                    except RuntimeError:
+                        pass
             try:
                 ctrl = DirectBridgeInputController(
                     cooldown_sec=0.0,
@@ -1679,22 +1711,45 @@ class MainWindow(QMainWindow):
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
+        native_row = QHBoxLayout()
+        native_row.setSpacing(6)
+        self.bridge_attach_native_btn = QPushButton("Attach Native Bridge", battle_box)
+        self.bridge_attach_native_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.bridge_attach_native_btn)
+        self.bridge_attach_native_btn.clicked.connect(self._attach_native_bridge_clicked)
+        native_row.addWidget(self.bridge_attach_native_btn, 1)
+
+        self.bridge_native_help_badge = make_help_badge(
+            "Attaches MuvLuvNative.dll to the running game on demand via RhinesseLoader "
+            "— zero BepInEx and zero files created or modified in the game directory.",
+            battle_box,
+        )
+        native_row.addWidget(self.bridge_native_help_badge)
+
+        self.bridge_detach_native_btn = QPushButton("Detach Native Bridge", battle_box)
+        self.bridge_detach_native_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.bridge_detach_native_btn)
+        self.bridge_detach_native_btn.clicked.connect(self._detach_native_bridge_clicked)
+        native_row.addWidget(self.bridge_detach_native_btn, 1)
+        battle_layout.addLayout(native_row)
+
         plugin_row = QHBoxLayout()
         plugin_row.setSpacing(6)
-        self.bridge_install_plugin_btn = QPushButton("Install / Update Bridge Plugin...", battle_box)
+        self.bridge_install_plugin_btn = QPushButton("Install Legacy BepInEx...", battle_box)
         self.bridge_install_plugin_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.bridge_install_plugin_btn)
         self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
         plugin_row.addWidget(self.bridge_install_plugin_btn, 1)
 
         self.bridge_install_help_badge = make_help_badge(
+            "Legacy BepInEx 6 installer (only needed if not using Native Bridge). "
             "Closes running Muv-Luv Girls Garden X if needed, installs BepInEx 6 if missing, "
-            "copies and SHA-256 verifies MuvLuvBridge.dll, and relaunches the game automatically.",
+            "copies and SHA-256 verifies MuvLuvBridge.dll, and relaunches the game.",
             battle_box,
         )
         plugin_row.addWidget(self.bridge_install_help_badge)
 
-        self.bridge_uninstall_plugin_btn = QPushButton("Uninstall Bridge...", battle_box)
+        self.bridge_uninstall_plugin_btn = QPushButton("Clean Legacy BepInEx...", battle_box)
         self.bridge_uninstall_plugin_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.bridge_uninstall_plugin_btn)
         self.bridge_uninstall_plugin_btn.clicked.connect(self._uninstall_bridge_plugin_clicked)
@@ -1717,6 +1772,8 @@ class MainWindow(QMainWindow):
             self.bridge_toggle_noa_btn,
         ):
             widget.setEnabled(is_bridge)
+        self.bridge_attach_native_btn.setEnabled(True)
+        self.bridge_detach_native_btn.setEnabled(True)
         self.bridge_install_plugin_btn.setEnabled(True)
         self.bridge_uninstall_plugin_btn.setEnabled(True)
 
@@ -1944,6 +2001,16 @@ class MainWindow(QMainWindow):
             save_account_snapshot,
         )
         from muvluv_assist.solver.roster import sync_roster_from_bridge
+
+        if getattr(self.cfg.window, "native_attach", True):
+            attach_res = ensure_native_bridge_attached(
+                bridge_url=self.cfg.window.bridge_url,
+                process_name=self.cfg.window.process_name,
+                delivery_mode=self.cfg.window.native_delivery_mode,
+                loader_dir=self.cfg.window.native_loader_dir,
+            )
+            level = "INFO" if attach_res.ok else "WARN"
+            self.append_log(f"[{level}] [NativeBridge] {attach_res.message}")
 
         ctrl = DirectBridgeInputController(
             cooldown_sec=0.0,
@@ -2789,6 +2856,15 @@ class MainWindow(QMainWindow):
 
     def _toggle_noa_debugger_clicked(self) -> None:
         try:
+            if getattr(self.cfg.window, "native_attach", True):
+                attach_res = ensure_native_bridge_attached(
+                    bridge_url=self.cfg.window.bridge_url,
+                    process_name=self.cfg.window.process_name,
+                    delivery_mode=self.cfg.window.native_delivery_mode,
+                    loader_dir=self.cfg.window.native_loader_dir,
+                )
+                level = "INFO" if attach_res.ok else "WARN"
+                self.append_log(f"[{level}] [NativeBridge] {attach_res.message}")
             ctrl = DirectBridgeInputController(
                 cooldown_sec=0.0,
                 bridge_url=self.cfg.window.bridge_url,
@@ -2798,6 +2874,29 @@ class MainWindow(QMainWindow):
             self.append_log(f"[INFO] NoaDebugger visible={res.get('noa_debugger_visible')}")
         except Exception as exc:
             QMessageBox.warning(self, "Direct Bridge", str(exc))
+
+    def _attach_native_bridge_clicked(self) -> None:
+        result = ensure_native_bridge_attached(
+            bridge_url=self.cfg.window.bridge_url,
+            process_name=self.cfg.window.process_name,
+            delivery_mode=self.cfg.window.native_delivery_mode,
+            loader_dir=self.cfg.window.native_loader_dir,
+        )
+        if result.ok:
+            self.append_log(f"[INFO] [NativeBridge] {result.message}")
+            QMessageBox.information(self, "Native Bridge Attached", result.message)
+        else:
+            self.append_log(f"[WARN] [NativeBridge] {result.message}")
+            QMessageBox.warning(self, "Native Bridge Attach Failed", result.message)
+
+    def _detach_native_bridge_clicked(self) -> None:
+        result = detach_native_bridge(bridge_url=self.cfg.window.bridge_url)
+        if result.ok:
+            self.append_log(f"[INFO] [NativeBridge] {result.message}")
+            QMessageBox.information(self, "Native Bridge Detached", result.message)
+        else:
+            self.append_log(f"[WARN] [NativeBridge] {result.message}")
+            QMessageBox.warning(self, "Native Bridge Detach Failed", result.message)
 
     def _install_bridge_plugin_clicked(self) -> None:
         detected = detect_game_dir()

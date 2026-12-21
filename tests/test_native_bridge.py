@@ -1,0 +1,423 @@
+"""Unit tests for zero-BepInEx RhinesseLoader native bridge attach/detach and config."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import sys
+import types
+import urllib.error
+
+import pytest
+
+from muvluv_assist import native_bridge
+from muvluv_assist.config import (
+    VALID_NATIVE_DELIVERY_MODES,
+    AppConfig,
+    WindowConfig,
+    load_config,
+    save_config,
+    validate_config,
+)
+from muvluv_assist.native_bridge import (
+    INJECTOR_DLL_NAME,
+    NATIVE_PLUGIN_DLL_NAME,
+    NativeAttachResult,
+    detach_native_bridge,
+    ensure_native_bridge_attached,
+    find_rhinesse_artifacts,
+    find_rhinesse_python_root,
+    is_bridge_healthy,
+    parse_bridge_port,
+)
+
+
+def _touch(path: Path, data: bytes = b"stub") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: dict | str, status: int = 200) -> None:
+        self._body = (
+            payload.encode("utf-8")
+            if isinstance(payload, str)
+            else json.dumps(payload).encode("utf-8")
+        )
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+def test_parse_bridge_port_variants():
+    assert parse_bridge_port("http://127.0.0.1:8766") == 8766
+    assert parse_bridge_port("http://localhost:9123/health") == 9123
+    assert parse_bridge_port("127.0.0.1:8888") == 8888
+    assert parse_bridge_port("http://127.0.0.1") == 8766
+    assert parse_bridge_port("http://127.0.0.1:invalid", default=9000) == 9000
+    assert parse_bridge_port("", default=7777) == 7777
+
+
+def test_find_rhinesse_artifacts_explicit_env_frozen_and_sibling(tmp_path: Path, monkeypatch):
+    # Isolate __file__, cwd, and env so host sibling RhinesseLoader doesn't interfere.
+    isolated_repo = tmp_path / "workspace" / "RhineMuvLuv"
+    fake_file = isolated_repo / "src" / "muvluv_assist" / "native_bridge.py"
+    _touch(fake_file, b"")
+    monkeypatch.setattr(native_bridge, "__file__", str(fake_file))
+    monkeypatch.chdir(isolated_repo)
+    monkeypatch.delenv("RHINESSE_LOADER_DIR", raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+
+    assert find_rhinesse_artifacts() == (None, None)
+
+    # 4. Sibling RhinesseLoader/build/bin
+    sibling_bin = tmp_path / "workspace" / "RhinesseLoader" / "build" / "bin"
+    sib_inj = _touch(sibling_bin / INJECTOR_DLL_NAME)
+    sib_plug = _touch(sibling_bin / NATIVE_PLUGIN_DLL_NAME)
+    assert find_rhinesse_artifacts() == (sib_inj.resolve(), sib_plug.resolve())
+
+    # 3. Frozen bundle (_MEIPASS then sys.executable parent)
+    meipass_dir = tmp_path / "meipass"
+    exe_dir = tmp_path / "exe_dir"
+    fake_exe = _touch(exe_dir / "MuvLuvAssist.exe")
+    exe_inj = _touch(exe_dir / INJECTOR_DLL_NAME)
+    exe_plug = _touch(exe_dir / NATIVE_PLUGIN_DLL_NAME)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    assert find_rhinesse_artifacts() == (exe_inj.resolve(), exe_plug.resolve())
+
+    mei_inj = _touch(meipass_dir / INJECTOR_DLL_NAME)
+    mei_plug = _touch(meipass_dir / NATIVE_PLUGIN_DLL_NAME)
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass_dir), raising=False)
+    assert find_rhinesse_artifacts() == (mei_inj.resolve(), mei_plug.resolve())
+
+    # 2. Env var RHINESSE_LOADER_DIR (both <dir> and <dir>/build/bin)
+    env_root = tmp_path / "env_loader"
+    env_inj = _touch(env_root / "build" / "bin" / INJECTOR_DLL_NAME)
+    env_plug = _touch(env_root / "build" / "bin" / NATIVE_PLUGIN_DLL_NAME)
+    monkeypatch.setenv("RHINESSE_LOADER_DIR", str(env_root))
+    assert find_rhinesse_artifacts() == (env_inj.resolve(), env_plug.resolve())
+
+    # 1. Explicit loader_dir overrides everything
+    exp_root = tmp_path / "explicit_loader"
+    exp_inj = _touch(exp_root / INJECTOR_DLL_NAME)
+    exp_plug = _touch(exp_root / NATIVE_PLUGIN_DLL_NAME)
+    assert find_rhinesse_artifacts(str(exp_root)) == (exp_inj.resolve(), exp_plug.resolve())
+
+
+def test_find_rhinesse_python_root_explicit_env_and_sibling(tmp_path: Path, monkeypatch):
+    isolated_repo = tmp_path / "ws" / "RhineMuvLuv"
+    fake_file = isolated_repo / "src" / "muvluv_assist" / "native_bridge.py"
+    _touch(fake_file, b"")
+    monkeypatch.setattr(native_bridge, "__file__", str(fake_file))
+    monkeypatch.chdir(isolated_repo)
+    monkeypatch.delenv("RHINESSE_LOADER_DIR", raising=False)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+
+    assert find_rhinesse_python_root() is None
+
+    sib_py = tmp_path / "ws" / "RhinesseLoader" / "python"
+    _touch(sib_py / "rhinesse_loader" / "__init__.py", b"")
+    assert find_rhinesse_python_root() == sib_py.resolve()
+
+    env_py = tmp_path / "env_loader" / "python"
+    _touch(env_py / "rhinesse_loader" / "__init__.py", b"")
+    monkeypatch.setenv("RHINESSE_LOADER_DIR", str(tmp_path / "env_loader"))
+    assert find_rhinesse_python_root() == env_py.resolve()
+
+    exp_py = tmp_path / "exp_loader" / "python"
+    _touch(exp_py / "rhinesse_loader" / "__init__.py", b"")
+    assert find_rhinesse_python_root(str(tmp_path / "exp_loader")) == exp_py.resolve()
+
+
+def test_is_bridge_healthy_variants(monkeypatch):
+    seen_urls: list[str] = []
+
+    def fake_ok(req, timeout=0.5):
+        seen_urls.append(req.full_url)
+        return _FakeHttpResponse({"ok": True})
+
+    monkeypatch.setattr(native_bridge.urllib.request, "urlopen", fake_ok)
+    assert is_bridge_healthy("http://127.0.0.1:8766/") is True
+    assert seen_urls == ["http://127.0.0.1:8766/health"]
+
+    monkeypatch.setattr(
+        native_bridge.urllib.request,
+        "urlopen",
+        lambda _req, timeout=0.5: _FakeHttpResponse({"ok": False}),
+    )
+    assert is_bridge_healthy("http://127.0.0.1:8766") is False
+
+    monkeypatch.setattr(
+        native_bridge.urllib.request,
+        "urlopen",
+        lambda _req, timeout=0.5: _FakeHttpResponse("not-json"),
+    )
+    assert is_bridge_healthy("http://127.0.0.1:8766") is False
+
+    def fake_err(_req, timeout=0.5):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(native_bridge.urllib.request, "urlopen", fake_err)
+    assert is_bridge_healthy("http://127.0.0.1:8766") is False
+
+
+def test_ensure_native_bridge_attached_fast_path(monkeypatch):
+    monkeypatch.setattr(native_bridge, "is_bridge_healthy", lambda _url: True)
+    called = False
+
+    def _boom(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("Should not locate artifacts on fast path")
+
+    monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", _boom)
+    res = ensure_native_bridge_attached(bridge_url="http://127.0.0.1:8799")
+    assert res == NativeAttachResult(
+        ok=True,
+        port=8799,
+        pid=0,
+        already_attached=True,
+        message="Bridge already active.",
+    )
+    assert called is False
+
+
+@pytest.mark.parametrize("delivery_mode", ["manual_map", "standard"])
+def test_ensure_native_bridge_attached_fresh_modes(
+    tmp_path: Path, monkeypatch, delivery_mode: str
+):
+    inj = _touch(tmp_path / INJECTOR_DLL_NAME)
+    plug = _touch(tmp_path / NATIVE_PLUGIN_DLL_NAME)
+    monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", lambda _dir="": (inj, plug))
+
+    health_checks = {"count": 0}
+
+    def fake_health(_url: str) -> bool:
+        health_checks["count"] += 1
+        # False on initial check, False on 1st poll, True on 2nd poll
+        return health_checks["count"] >= 3
+
+    monkeypatch.setattr(native_bridge, "is_bridge_healthy", fake_health)
+    monkeypatch.setattr(native_bridge.time, "sleep", lambda _s: None)
+
+    attach_calls: list[tuple[tuple, dict]] = []
+
+    class FakeSession:
+        port = 8766
+        pid = 4242
+        already_attached = False
+
+    class FakeRhinesseClient:
+        @classmethod
+        def attach(cls, *args, **kwargs):
+            attach_calls.append((args, kwargs))
+            return FakeSession()
+
+    fake_mod = types.ModuleType("rhinesse_loader")
+    fake_mod.RhinesseClient = FakeRhinesseClient
+    monkeypatch.setitem(sys.modules, "rhinesse_loader", fake_mod)
+
+    res = ensure_native_bridge_attached(
+        bridge_url="http://127.0.0.1:8766",
+        process_name="game.exe",
+        delivery_mode=delivery_mode,
+        timeout_sec=12.0,
+    )
+    assert res.ok is True
+    assert res.port == 8766
+    assert res.pid == 4242
+    assert res.already_attached is False
+    assert len(attach_calls) == 1
+    args, kwargs = attach_calls[0]
+    assert args == ("game.exe",)
+    assert kwargs["mode"] == delivery_mode
+    assert kwargs["port"] == 8766
+    assert kwargs["plugins"] == [str(plug)]
+    assert kwargs["wipe_headers"] is (delivery_mode == "manual_map")
+    assert kwargs["timeout"] == 12.0
+    assert kwargs["injector_dll"] == str(inj)
+
+
+def test_ensure_native_bridge_attached_missing_dlls_and_error(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(native_bridge, "is_bridge_healthy", lambda _url: False)
+    inj = _touch(tmp_path / INJECTOR_DLL_NAME)
+    monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", lambda _dir="": (inj, None))
+
+    res_missing = ensure_native_bridge_attached()
+    assert res_missing.ok is False
+    assert NATIVE_PLUGIN_DLL_NAME in res_missing.message
+
+    plug = _touch(tmp_path / NATIVE_PLUGIN_DLL_NAME)
+    monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", lambda _dir="": (inj, plug))
+
+    class FailingClient:
+        @classmethod
+        def attach(cls, *_args, **_kwargs):
+            raise RuntimeError("Target process not found")
+
+    fake_mod = types.ModuleType("rhinesse_loader")
+    fake_mod.RhinesseClient = FailingClient
+    monkeypatch.setitem(sys.modules, "rhinesse_loader", fake_mod)
+
+    res_err = ensure_native_bridge_attached()
+    assert res_err.ok is False
+    assert res_err.pid == 0
+    assert "Target process not found" in res_err.message
+
+
+def test_detach_native_bridge_success_http_error_and_unreachable(monkeypatch):
+    seen: list[tuple[str, str, bytes]] = []
+
+    def fake_ok(req, timeout=3.0):
+        seen.append((req.get_method(), req.full_url, req.data))
+        return _FakeHttpResponse({"status": "detaching"})
+
+    monkeypatch.setattr(native_bridge.urllib.request, "urlopen", fake_ok)
+    res_ok = detach_native_bridge(bridge_url="http://127.0.0.1:8766/")
+    assert res_ok.ok is True
+    assert res_ok.port == 8766
+    assert "detaching" in res_ok.message.lower()
+    assert seen == [("POST", "http://127.0.0.1:8766/core/detach", b"{}")]
+
+    def fake_http_err(req, timeout=3.0):
+        raise urllib.error.HTTPError(
+            req.full_url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b"")
+        )
+
+    monkeypatch.setattr(native_bridge.urllib.request, "urlopen", fake_http_err)
+    res_http = detach_native_bridge()
+    assert res_http.ok is False
+    assert "404" in res_http.message
+
+    def fake_url_err(_req, timeout=3.0):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(native_bridge.urllib.request, "urlopen", fake_url_err)
+    res_conn = detach_native_bridge()
+    assert res_conn.ok is False
+    assert "unreachable" in res_conn.message.lower()
+
+
+def test_window_config_native_bridge_roundtrip_and_validation(tmp_path: Path):
+    assert VALID_NATIVE_DELIVERY_MODES == ("manual_map", "standard")
+    defaults = AppConfig()
+    assert defaults.window.native_attach is True
+    assert defaults.window.native_delivery_mode == "manual_map"
+    assert defaults.window.native_loader_dir == ""
+
+    defaults.window.native_attach = False
+    defaults.window.native_delivery_mode = "standard"
+    defaults.window.native_loader_dir = "D:/Tools/RhinesseLoader"
+
+    cfg_path = tmp_path / "config.yaml"
+    save_config(defaults, cfg_path)
+    reloaded = load_config(cfg_path)
+    assert reloaded.window.native_attach is False
+    assert reloaded.window.native_delivery_mode == "standard"
+    assert reloaded.window.native_loader_dir == "D:/Tools/RhinesseLoader"
+
+    bad = AppConfig(window=WindowConfig(native_delivery_mode="reflective"))
+    with pytest.raises(ValueError, match="native_delivery_mode"):
+        validate_config(bad)
+
+
+def test_ui_native_bridge_buttons_and_cli_auto_attach(tmp_path: Path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from muvluv_assist import cli
+    from muvluv_assist.ui.app import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    cfg_path = tmp_path / "config.yaml"
+    cfg = AppConfig(window=WindowConfig(execution_mode="direct_bridge", native_attach=True))
+    save_config(cfg, cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert hasattr(win, "bridge_attach_native_btn")
+        assert hasattr(win, "bridge_detach_native_btn")
+        assert hasattr(win, "bridge_native_help_badge")
+        assert win.bridge_attach_native_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert win.bridge_detach_native_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert win.bridge_uninstall_plugin_btn.text() == "Clean Legacy BepInEx..."
+
+        info_msgs: list[str] = []
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.QMessageBox.information",
+            lambda _p, _t, txt: info_msgs.append(txt),
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.ensure_native_bridge_attached",
+            lambda **_kw: NativeAttachResult(
+                ok=True, port=8766, pid=111, already_attached=False, message="Attached OK"
+            ),
+        )
+        monkeypatch.setattr(
+            "muvluv_assist.ui.app.detach_native_bridge",
+            lambda **_kw: NativeAttachResult(
+                ok=True, port=8766, pid=0, already_attached=False, message="Detached OK"
+            ),
+        )
+        win.bridge_attach_native_btn.click()
+        win.bridge_detach_native_btn.click()
+        assert info_msgs == ["Attached OK", "Detached OK"]
+    finally:
+        win.close()
+        app.processEvents()
+
+    # Verify cli.main auto-attaches and wires DirectBridgeInputController
+    attached_in_cli: list[dict] = []
+    bridge_inits: list[dict] = []
+
+    class StubWindowCtrl:
+        def __init__(self, _wcfg):
+            pass
+
+        def wake_and_send_back(self):
+            pass
+
+    class StubBridgeCtrl:
+        def __init__(self, *args, **kwargs):
+            bridge_inits.append(kwargs)
+
+        def apply_battle_config(self, *_args):
+            pass
+
+    class StubRunner:
+        def __init__(self, _cfg, _w, input_ctrl, _ocr, _logger):
+            assert isinstance(input_ctrl, StubBridgeCtrl)
+
+        def run_loop(self, max_steps=None):
+            pass
+
+    monkeypatch.setattr(cli, "GameWindowController", StubWindowCtrl)
+    monkeypatch.setattr(cli, "OcrEngine", lambda: object())
+    monkeypatch.setattr(cli, "DirectBridgeInputController", StubBridgeCtrl)
+    monkeypatch.setattr(cli, "MazeRunner", StubRunner)
+    monkeypatch.setattr(
+        cli,
+        "ensure_native_bridge_attached",
+        lambda **kw: (
+            attached_in_cli.append(kw)
+            or NativeAttachResult(
+                ok=True, port=8766, pid=222, already_attached=False, message="CLI OK"
+            )
+        ),
+    )
+
+    rc = cli.main(["--config", str(cfg_path), "--log-dir", str(tmp_path / "cli_logs")])
+    assert rc == 0
+    assert len(attached_in_cli) == 1
+    assert len(bridge_inits) == 1
