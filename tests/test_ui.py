@@ -745,10 +745,7 @@ def test_bridge_time_scale_spin_accepts_up_to_10x_and_clamps_out_of_range(tmp_pa
         app.processEvents()
 
 
-def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Path, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-    from muvluv_assist.bridge_installer import InstallResult
-
+def test_legacy_bepinex_install_retired_and_cleanup_remains_enabled(tmp_path: Path):
     app = _qt_app()
     cfg = AppConfig()
     cfg.window.execution_mode = "semi_background"
@@ -757,69 +754,15 @@ def test_bridge_install_plugin_button_enabled_and_invokes_installer(tmp_path: Pa
 
     win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
     try:
-        assert hasattr(win, "bridge_install_plugin_btn")
-        assert win.bridge_install_plugin_btn.objectName() == "ActionSecondary"
-        # Button stays enabled even when execution_mode is not direct_bridge
-        assert win.bridge_install_plugin_btn.isEnabled() is True
-        assert win.bridge_bypass_skip_check.isEnabled() is False
-
-        info_calls: list[tuple[str, str]] = []
-        warn_calls: list[tuple[str, str]] = []
-        installed_dirs: list[Path] = []
-
-        monkeypatch.setattr("muvluv_assist.ui.app.detect_game_dir", lambda: tmp_path)
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QFileDialog.getExistingDirectory",
-            lambda *_args, **_kwargs: str(tmp_path),
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.information",
-            lambda _parent, title, text: info_calls.append((title, text)),
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.warning",
-            lambda _parent, title, text: warn_calls.append((title, text)),
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.question",
-            lambda *_args, **_kwargs: QMessageBox.StandardButton.No,
-        )
-
-        def fake_install_ok(game_dir: Path, **_kwargs) -> InstallResult:
-            installed_dirs.append(game_dir)
-            return InstallResult(ok=True, message="Installed OK", dest_path=game_dir / "BepInEx" / "plugins" / "MuvLuvBridge.dll")
-
-        monkeypatch.setattr("muvluv_assist.ui.app.install_bridge_plugin", fake_install_ok)
-        win.bridge_install_plugin_btn.click()
-        assert installed_dirs == [tmp_path]
-        assert len(info_calls) == 1
-        assert "Installed OK" in info_calls[0][1]
-        assert warn_calls == []
-
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.install_bridge_plugin",
-            lambda _game_dir, **_kwargs: InstallResult(ok=False, message="BepInEx 6 missing", dest_path=None),
-        )
-        win.bridge_install_plugin_btn.click()
-        assert len(warn_calls) == 1
-        assert "BepInEx 6 missing" in warn_calls[0][1]
-
-        # Test auto-install BepInEx=True when user answers Yes to QMessageBox.question
-        auto_flags: list[bool] = []
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.question",
-            lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.install_bridge_plugin",
-            lambda game_dir, *, auto_install_bepinex=False, **_kwargs: (
-                auto_flags.append(auto_install_bepinex)
-                or InstallResult(ok=True, message="Auto-installed BepInEx + Bridge", dest_path=game_dir)
-            ),
-        )
-        win.bridge_install_plugin_btn.click()
-        assert auto_flags == [True]
+        assert not hasattr(win, "bridge_install_plugin_btn")
+        assert not hasattr(win, "_install_bridge_plugin_clicked")
+        assert hasattr(win, "bridge_attach_native_btn")
+        assert hasattr(win, "bridge_detach_native_btn")
+        assert win.bridge_attach_native_btn.isEnabled() is True
+        assert win.bridge_detach_native_btn.isEnabled() is True
         assert win.bridge_uninstall_plugin_btn.isEnabled() is True
+        assert win.bridge_uninstall_plugin_btn.text() == "Clean Legacy BepInEx..."
+        assert win.bridge_bypass_skip_check.isEnabled() is False
     finally:
         win.close()
         app.processEvents()
@@ -1226,7 +1169,8 @@ def test_all_tabs_fit_without_horizontal_overflow_at_960x600(tmp_path: Path, mon
             win.setting_reset_btn,
             win.bridge_bypass_skip_check,
             win.bridge_toggle_noa_btn,
-            win.bridge_install_plugin_btn,
+            win.bridge_attach_native_btn,
+            win.bridge_detach_native_btn,
             win.bridge_uninstall_plugin_btn,
             win.solver_bulk_lv_btn,
             win.solver_save_roster_btn,
@@ -1377,8 +1321,7 @@ def test_dropdown_and_completer_light_palette_and_qss(tmp_path: Path):
 def test_ui_main_quest_tab_help_badges_installer_and_status(tmp_path: Path, monkeypatch):
     from PySide6.QtCore import QEvent, QPointF
     from PySide6.QtGui import QEnterEvent
-    from PySide6.QtWidgets import QMessageBox, QToolTip
-    from muvluv_assist.bridge_installer import InstallResult
+    from PySide6.QtWidgets import QToolTip
     from muvluv_assist.config import DailyRoutineConfig, MainQuestConfig
     from muvluv_assist.ui import theme
 
@@ -1440,7 +1383,7 @@ def test_ui_main_quest_tab_help_badges_installer_and_status(tmp_path: Path, monk
             win.mq_defeat_help,
             win.mq_auto_form_help,
             win.start_help_badge,
-            win.bridge_install_help_badge,
+            win.bridge_native_help_badge,
         ):
             assert isinstance(badge, theme.HelpBadge)
             assert badge.objectName() == "HelpBadge"
@@ -1460,31 +1403,6 @@ def test_ui_main_quest_tab_help_badges_installer_and_status(tmp_path: Path, monk
         qss = theme.build_app_qss("", "", "")
         assert "QLabel#HelpBadge" in qss
         assert "QToolTip" in qss
-
-        # _install_bridge_plugin_clicked passes restart_if_running=True
-        restart_flags: list[bool] = []
-        monkeypatch.setattr("muvluv_assist.ui.app.detect_game_dir", lambda: tmp_path)
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QFileDialog.getExistingDirectory",
-            lambda *_args, **_kwargs: str(tmp_path),
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.question",
-            lambda *_args, **_kwargs: QMessageBox.StandardButton.No,
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.QMessageBox.information",
-            lambda *_args, **_kwargs: None,
-        )
-        monkeypatch.setattr(
-            "muvluv_assist.ui.app.install_bridge_plugin",
-            lambda game_dir, *, restart_if_running=False, **_kwargs: (
-                restart_flags.append(restart_if_running)
-                or InstallResult(ok=True, message="OK", dest_path=game_dir)
-            ),
-        )
-        win.bridge_install_plugin_btn.click()
-        assert restart_flags == [True]
 
         # _format_main_status renders Main Quest Normal & Hard progress
         status_txt = MainWindow._format_main_status(

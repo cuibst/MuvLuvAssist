@@ -1,16 +1,55 @@
 <#
 .SYNOPSIS
-    Build MuvLuvBridge.dll (optional), run PyInstaller, and package dist/MuvLuvAssist-v<Version>-win64.zip.
+    Validate/copy RhinesseLoader native bridge DLLs, run PyInstaller, and package dist/MuvLuvAssist-v<Version>-win64.zip.
 #>
 param(
-    [string]$GameDir = "",
     [string]$Version = "",
-    [switch]$SkipBridgeBuild
+    [string]$LoaderBinDir = "",
+    [switch]$SkipNativeCheck
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
+
+$NativeDlls = @("RhinesseInjector.dll", "RhinesseCore.dll", "MuvLuvNative.dll")
+$ResolvedLoaderBin = $null
+$PrevEnvLoaderDir = $env:RHINESSE_LOADER_DIR
+
+function Resolve-NativeLoaderBinDir {
+    param(
+        [string]$ExplicitDir,
+        [string]$Root
+    )
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($ExplicitDir) {
+        $candidates.Add($ExplicitDir)
+        $candidates.Add((Join-Path $ExplicitDir "build\bin"))
+    }
+    if ($env:RHINESSE_LOADER_DIR) {
+        $candidates.Add((Join-Path $env:RHINESSE_LOADER_DIR "build\bin"))
+        $candidates.Add($env:RHINESSE_LOADER_DIR)
+    }
+    $candidates.Add((Join-Path $Root "..\RhinesseLoader\build\bin"))
+    $candidates.Add((Join-Path $Root "..\..\..\RhinesseLoader\build\bin"))
+
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path $cand -PathType Container)) {
+            continue
+        }
+        $allPresent = $true
+        foreach ($dll in $NativeDlls) {
+            if (-not (Test-Path (Join-Path $cand $dll) -PathType Leaf)) {
+                $allPresent = $false
+                break
+            }
+        }
+        if ($allPresent) {
+            return (Resolve-Path $cand).Path
+        }
+    }
+    return $null
+}
 
 try {
     if (-not $Version) {
@@ -22,21 +61,18 @@ try {
         }
     }
 
-    $BridgeProject = Join-Path $RepoRoot "bridge_plugin\MuvLuvBridge.csproj"
-    $BridgeReleaseDll = Join-Path $RepoRoot "bridge_plugin\bin\Release\net6.0\MuvLuvBridge.dll"
-
-    if (-not $SkipBridgeBuild) {
-        Write-Host "[1/5] Building MuvLuvBridge.csproj (Release)..."
-        $dotnetArgs = @("build", $BridgeProject, "-c", "Release")
-        if ($GameDir) {
-            $dotnetArgs += "-p:GameDir=$GameDir"
+    Write-Host "[1/5] Checking RhinesseLoader native DLLs..."
+    $ResolvedLoaderBin = Resolve-NativeLoaderBinDir -ExplicitDir $LoaderBinDir -Root $RepoRoot
+    if ($ResolvedLoaderBin) {
+        Write-Host "Found native bridge DLLs in $ResolvedLoaderBin"
+        if ($LoaderBinDir) {
+            $env:RHINESSE_LOADER_DIR = $LoaderBinDir
         }
-        & dotnet @dotnetArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "dotnet build failed with exit code $LASTEXITCODE"
-        }
+    } elseif (-not $SkipNativeCheck) {
+        $requiredList = $NativeDlls -join ", "
+        throw "Missing RhinesseLoader native DLL(s). Expected all of [$requiredList] in -LoaderBinDir, `$env:RHINESSE_LOADER_DIR, or ..\RhinesseLoader\build\bin (pass -SkipNativeCheck to bypass)."
     } else {
-        Write-Host "[1/5] Skipping MuvLuvBridge.csproj build (-SkipBridgeBuild)."
+        Write-Host "Native bridge DLLs not found; continuing because -SkipNativeCheck was specified."
     }
 
     Write-Host "[2/5] Checking PyInstaller..."
@@ -53,8 +89,10 @@ try {
 
     $DistDir = Join-Path $RepoRoot "dist\MuvLuvAssist"
     Write-Host "[4/5] Copying release assets into $DistDir..."
-    if (Test-Path $BridgeReleaseDll) {
-        Copy-Item -Path $BridgeReleaseDll -Destination (Join-Path $DistDir "MuvLuvBridge.dll") -Force
+    if ($ResolvedLoaderBin) {
+        foreach ($dll in $NativeDlls) {
+            Copy-Item -Path (Join-Path $ResolvedLoaderBin $dll) -Destination (Join-Path $DistDir $dll) -Force
+        }
     }
     if (Test-Path "config.yaml") {
         Copy-Item -Path "config.yaml" -Destination (Join-Path $DistDir "config.yaml") -Force
@@ -74,5 +112,10 @@ try {
     Write-Host "Release package complete: $ZipPath"
 }
 finally {
+    if ($null -eq $PrevEnvLoaderDir) {
+        Remove-Item Env:RHINESSE_LOADER_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:RHINESSE_LOADER_DIR = $PrevEnvLoaderDir
+    }
     Pop-Location
 }

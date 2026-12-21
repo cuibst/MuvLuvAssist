@@ -3,12 +3,53 @@
     Build MuvLuvAssist as a standalone Windows --onedir executable bundle and release .zip.
 #>
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$LoaderBinDir = "",
+    [switch]$SkipNativeCheck
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
+
+$NativeDlls = @("RhinesseInjector.dll", "RhinesseCore.dll", "MuvLuvNative.dll")
+$ResolvedLoaderBin = $null
+$PrevEnvLoaderDir = $env:RHINESSE_LOADER_DIR
+
+function Resolve-NativeLoaderBinDir {
+    param(
+        [string]$ExplicitDir,
+        [string]$Root
+    )
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($ExplicitDir) {
+        $candidates.Add($ExplicitDir)
+        $candidates.Add((Join-Path $ExplicitDir "build\bin"))
+    }
+    if ($env:RHINESSE_LOADER_DIR) {
+        $candidates.Add((Join-Path $env:RHINESSE_LOADER_DIR "build\bin"))
+        $candidates.Add($env:RHINESSE_LOADER_DIR)
+    }
+    $candidates.Add((Join-Path $Root "..\RhinesseLoader\build\bin"))
+    $candidates.Add((Join-Path $Root "..\..\..\RhinesseLoader\build\bin"))
+
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path $cand -PathType Container)) {
+            continue
+        }
+        $allPresent = $true
+        foreach ($dll in $NativeDlls) {
+            if (-not (Test-Path (Join-Path $cand $dll) -PathType Leaf)) {
+                $allPresent = $false
+                break
+            }
+        }
+        if ($allPresent) {
+            return (Resolve-Path $cand).Path
+        }
+    }
+    return $null
+}
 
 try {
     if (-not $Version) {
@@ -20,21 +61,40 @@ try {
         }
     }
 
-    Write-Host "[1/4] Checking PyInstaller..."
+    Write-Host "[1/5] Checking RhinesseLoader native DLLs..."
+    $ResolvedLoaderBin = Resolve-NativeLoaderBinDir -ExplicitDir $LoaderBinDir -Root $RepoRoot
+    if ($ResolvedLoaderBin) {
+        Write-Host "Found native bridge DLLs in $ResolvedLoaderBin"
+        if ($LoaderBinDir) {
+            $env:RHINESSE_LOADER_DIR = $LoaderBinDir
+        }
+    } elseif (-not $SkipNativeCheck) {
+        $requiredList = $NativeDlls -join ", "
+        throw "Missing RhinesseLoader native DLL(s). Expected all of [$requiredList] in -LoaderBinDir, `$env:RHINESSE_LOADER_DIR, or ..\RhinesseLoader\build\bin (pass -SkipNativeCheck to bypass)."
+    } else {
+        Write-Host "Native bridge DLLs not found; continuing because -SkipNativeCheck was specified."
+    }
+
+    Write-Host "[2/5] Checking PyInstaller..."
     python -m PyInstaller --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller is not installed. Run: pip install pyinstaller"
     }
 
-    Write-Host "[2/4] Building dist/MuvLuvAssist via MuvLuvAssist.spec..."
+    Write-Host "[3/5] Building dist/MuvLuvAssist via MuvLuvAssist.spec..."
     python -m PyInstaller --clean --noconfirm MuvLuvAssist.spec
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller build failed with exit code $LASTEXITCODE"
     }
 
     $DistDir = Join-Path $RepoRoot "dist\MuvLuvAssist"
+    Write-Host "[4/5] Copying release assets into $DistDir..."
+    if ($ResolvedLoaderBin) {
+        foreach ($dll in $NativeDlls) {
+            Copy-Item -Path (Join-Path $ResolvedLoaderBin $dll) -Destination (Join-Path $DistDir $dll) -Force
+        }
+    }
     if (Test-Path "config.yaml") {
-        Write-Host "[3/4] Copying config.yaml into $DistDir..."
         Copy-Item -Path "config.yaml" -Destination (Join-Path $DistDir "config.yaml") -Force
     }
 
@@ -44,10 +104,15 @@ try {
         Remove-Item -Path $ZipPath -Force
     }
 
-    Write-Host "[4/4] Creating release archive $ZipPath..."
+    Write-Host "[5/5] Creating release archive $ZipPath..."
     Compress-Archive -Path $DistDir -DestinationPath $ZipPath -CompressionLevel Optimal
     Write-Host "Build complete: $ZipPath"
 }
 finally {
+    if ($null -eq $PrevEnvLoaderDir) {
+        Remove-Item Env:RHINESSE_LOADER_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:RHINESSE_LOADER_DIR = $PrevEnvLoaderDir
+    }
     Pop-Location
 }

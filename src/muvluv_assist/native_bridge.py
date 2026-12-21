@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 INJECTOR_DLL_NAME = "RhinesseInjector.dll"
+CORE_DLL_NAME = "RhinesseCore.dll"
 NATIVE_PLUGIN_DLL_NAME = "MuvLuvNative.dll"
 DEFAULT_BRIDGE_URL = "http://127.0.0.1:8766"
 DEFAULT_PROCESS_NAME = "muv_luv_girlsgardenx_cl.exe"
@@ -217,6 +218,8 @@ def ensure_native_bridge_attached(
     missing: list[str] = []
     if injector_dll is None:
         missing.append(INJECTOR_DLL_NAME)
+    elif not (injector_dll.parent / CORE_DLL_NAME).is_file():
+        missing.append(CORE_DLL_NAME)
     if plugin_dll is None:
         missing.append(NATIVE_PLUGIN_DLL_NAME)
     if missing:

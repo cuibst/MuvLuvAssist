@@ -1,8 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for building MuvLuvAssist (--onedir Windows GUI bundle)."""
 
+import os
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
+
+_NATIVE_DLL_NAMES = ("RhinesseInjector.dll", "RhinesseCore.dll", "MuvLuvNative.dll")
 
 datas = [
     ("src/muvluv_assist/ui/check.svg", "muvluv_assist/ui"),
@@ -13,15 +16,42 @@ datas = [
     ("mascot.png", "."),
     ("scripts/setup_local_rdp.ps1", "scripts"),
 ]
-for _bridge_dll in (
-    Path("bridge_plugin/bin/Release/net6.0/MuvLuvBridge.dll"),
-    Path("bridge_plugin/bin/Debug/net6.0/MuvLuvBridge.dll"),
-):
-    if _bridge_dll.is_file():
-        datas.append((str(_bridge_dll), "."))
-        break
+pathex = ["src"]
 binaries = []
-hiddenimports = []
+hiddenimports = [
+    "rhinesse_loader",
+    "rhinesse_loader.injector",
+    "rhinesse_loader.session",
+    "rhinesse_loader.cli",
+]
+
+_loader_candidates = []
+_env_loader_dir = os.environ.get("RHINESSE_LOADER_DIR", "").strip()
+if _env_loader_dir:
+    _loader_candidates.append(Path(_env_loader_dir))
+_loader_candidates.extend(
+    (
+        Path("..") / "RhinesseLoader",
+        Path("../..") / "RhinesseLoader",
+        Path("../../..") / "RhinesseLoader",
+    )
+)
+for _cand in _loader_candidates:
+    if not _cand.is_dir():
+        continue
+    _loader_root = _cand.resolve()
+    _bundled_dlls = False
+    for _bin_dir in (_loader_root / "build" / "bin", _loader_root):
+        if all((_bin_dir / _dll).is_file() for _dll in _NATIVE_DLL_NAMES):
+            for _dll in _NATIVE_DLL_NAMES:
+                datas.append((str(_bin_dir / _dll), "."))
+            _bundled_dlls = True
+            break
+    _loader_py = _loader_root / "python"
+    if _loader_py.is_dir():
+        pathex.append(str(_loader_py))
+    if _bundled_dlls or _loader_py.is_dir():
+        break
 
 for pkg in ("rapidocr", "onnxruntime"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
@@ -33,7 +63,7 @@ icon_file = "mascot.png" if Path("mascot.png").is_file() else None
 
 a = Analysis(
     ["src/muvluv_assist/ui/app.py"],
-    pathex=["src"],
+    pathex=pathex,
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

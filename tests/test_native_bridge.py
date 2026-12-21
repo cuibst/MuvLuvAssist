@@ -21,6 +21,7 @@ from muvluv_assist.config import (
     validate_config,
 )
 from muvluv_assist.native_bridge import (
+    CORE_DLL_NAME,
     INJECTOR_DLL_NAME,
     NATIVE_PLUGIN_DLL_NAME,
     NativeAttachResult,
@@ -199,6 +200,7 @@ def test_ensure_native_bridge_attached_fresh_modes(
     tmp_path: Path, monkeypatch, delivery_mode: str
 ):
     inj = _touch(tmp_path / INJECTOR_DLL_NAME)
+    _touch(tmp_path / CORE_DLL_NAME)
     plug = _touch(tmp_path / NATIVE_PLUGIN_DLL_NAME)
     monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", lambda _dir="": (inj, plug))
 
@@ -261,6 +263,12 @@ def test_ensure_native_bridge_attached_missing_dlls_and_error(tmp_path: Path, mo
 
     plug = _touch(tmp_path / NATIVE_PLUGIN_DLL_NAME)
     monkeypatch.setattr(native_bridge, "find_rhinesse_artifacts", lambda _dir="": (inj, plug))
+
+    res_missing_core = ensure_native_bridge_attached()
+    assert res_missing_core.ok is False
+    assert CORE_DLL_NAME in res_missing_core.message
+
+    _touch(tmp_path / CORE_DLL_NAME)
 
     class FailingClient:
         @classmethod
@@ -352,6 +360,7 @@ def test_ui_native_bridge_buttons_and_cli_auto_attach(tmp_path: Path, monkeypatc
         assert win.bridge_attach_native_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
         assert win.bridge_detach_native_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
         assert win.bridge_uninstall_plugin_btn.text() == "Clean Legacy BepInEx..."
+        assert not hasattr(win, "bridge_install_plugin_btn")
 
         info_msgs: list[str] = []
         monkeypatch.setattr(

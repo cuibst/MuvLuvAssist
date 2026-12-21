@@ -49,8 +49,6 @@ from muvluv_assist import __version__
 from muvluv_assist.activities.runner import ExtracurricularRunner
 from muvluv_assist.bridge_installer import (
     detect_game_dir,
-    inspect_bepinex_status,
-    install_bridge_plugin,
     uninstall_bridge_plugin,
 )
 from muvluv_assist.config import (
@@ -1747,20 +1745,6 @@ class MainWindow(QMainWindow):
 
         plugin_row = QHBoxLayout()
         plugin_row.setSpacing(6)
-        self.bridge_install_plugin_btn = QPushButton("Install Legacy BepInEx...", battle_box)
-        self.bridge_install_plugin_btn.setObjectName("ActionSecondary")
-        apply_no_focus(self.bridge_install_plugin_btn)
-        self.bridge_install_plugin_btn.clicked.connect(self._install_bridge_plugin_clicked)
-        plugin_row.addWidget(self.bridge_install_plugin_btn, 1)
-
-        self.bridge_install_help_badge = make_help_badge(
-            "Legacy BepInEx 6 installer (only needed if not using Native Bridge). "
-            "Closes running Muv-Luv Girls Garden X if needed, installs BepInEx 6 if missing, "
-            "copies and SHA-256 verifies MuvLuvBridge.dll, and relaunches the game.",
-            battle_box,
-        )
-        plugin_row.addWidget(self.bridge_install_help_badge)
-
         self.bridge_uninstall_plugin_btn = QPushButton("Clean Legacy BepInEx...", battle_box)
         self.bridge_uninstall_plugin_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.bridge_uninstall_plugin_btn)
@@ -1786,7 +1770,6 @@ class MainWindow(QMainWindow):
             widget.setEnabled(is_bridge)
         self.bridge_attach_native_btn.setEnabled(True)
         self.bridge_detach_native_btn.setEnabled(True)
-        self.bridge_install_plugin_btn.setEnabled(True)
         self.bridge_uninstall_plugin_btn.setEnabled(True)
 
     def _build_team_solver_page(self) -> QScrollArea:
@@ -2909,47 +2892,6 @@ class MainWindow(QMainWindow):
         else:
             self.append_log(f"[WARN] [NativeBridge] {result.message}")
             QMessageBox.warning(self, "Native Bridge Detach Failed", result.message)
-
-    def _install_bridge_plugin_clicked(self) -> None:
-        detected = detect_game_dir()
-        start_dir = str(detected) if detected is not None else ""
-        chosen_dir = QFileDialog.getExistingDirectory(
-            self,
-            "Select Muv-Luv Girls Garden X Game Folder",
-            start_dir,
-        )
-        if not chosen_dir:
-            return
-        chosen_path = Path(chosen_dir)
-        auto_bepinex = False
-        if chosen_path.is_dir():
-            status = inspect_bepinex_status(chosen_path)
-            if not status.bepinex_installed:
-                reply = QMessageBox.question(
-                    self,
-                    "Install BepInEx 6 (Unity.IL2CPP x64)?",
-                    (
-                        f"BepInEx 6 (Unity.IL2CPP x64) was not detected in:\n{chosen_path}\n\n"
-                        "Would you like MuvLuvAssist to automatically download and install "
-                        "BepInEx 6 alongside MuvLuvBridge.dll?"
-                    ),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                auto_bepinex = reply == QMessageBox.StandardButton.Yes
-
-        if auto_bepinex:
-            result = install_bridge_plugin(
-                chosen_path, auto_install_bepinex=True, restart_if_running=True
-            )
-        else:
-            result = install_bridge_plugin(chosen_path, restart_if_running=True)
-        if result.ok:
-            self.append_log(f"[INFO] {result.message}")
-            QMessageBox.information(self, "Bridge Plugin Installed", result.message)
-        else:
-            self.append_log(f"[WARN] {result.message}")
-            QMessageBox.warning(self, "Bridge Plugin Install Failed", result.message)
 
     def _uninstall_bridge_plugin_clicked(self) -> None:
         detected = detect_game_dir()
