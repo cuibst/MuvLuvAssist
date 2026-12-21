@@ -89,7 +89,7 @@ RELIC_CARD_BOXES: tuple[Box, ...] = (
 
 ROUTE_BAND_Y: tuple[int, int] = (150, 760)
 ROUTE_SELECT_BTN_PT: tuple[int, int] = (1697, 924)
-MAZE_SUSPEND_BTN_PT: tuple[int, int] = (1440, 935)
+MAZE_SUSPEND_BTN_PT: tuple[int, int] = (1440, 921)
 
 EVENT_CHOICE_BOXES: tuple[Box, ...] = (
     Box(911, 595, 1821, 677),

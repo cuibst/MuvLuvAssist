@@ -1460,6 +1460,11 @@ def test_ui_auto_give_up_spin_round_trip(tmp_path: Path):
 
         win.load_from_config(AppConfig(route=RouteConfig(auto_give_up_after_battles=5)))
         assert win.auto_give_up_spin.value() == 5
+
+        from muvluv_assist.ui.app import _NAV_TABS
+
+        maze_page = win.stack.widget(_NAV_TABS.index("Maze Dive"))
+        assert maze_page is not None and maze_page.isAncestorOf(win.auto_give_up_spin)
     finally:
         win.close()
         app.processEvents()
@@ -1491,7 +1496,7 @@ def test_ui_gacha_history_dialog_filter_and_sync(tmp_path: Path):
                         "is_free": False,
                         "is_paid_only": False,
                         "results": [
-                            {"slot": 1, "character_master_id": 1, "character_name": "Meiya", "rarity": 3, "is_style_card": False},
+                            {"slot": 1, "character_master_id": 1, "character_name": "Meiya", "rarity": 5, "is_style_card": False},
                             {"slot": 2, "character_master_id": 2, "character_name": "Sumika", "rarity": 1, "is_style_card": False},
                         ],
                     },
@@ -1505,7 +1510,7 @@ def test_ui_gacha_history_dialog_filter_and_sync(tmp_path: Path):
                         "is_free": True,
                         "is_paid_only": False,
                         "results": [
-                            {"slot": 1, "character_master_id": 3, "character_name": "Yui", "rarity": 2, "is_style_card": True},
+                            {"slot": 1, "character_master_id": 3, "character_name": "Yui", "rarity": 3, "is_style_card": True},
                         ],
                     },
                 ],
@@ -1536,13 +1541,32 @@ def test_ui_gacha_history_dialog_filter_and_sync(tmp_path: Path):
         assert "Pickup Gacha: 2 pulls" in dlg.summary_lbl.text()
         assert "Pulls since last SSR: 1" in dlg.summary_lbl.text()
 
-        # Check Pull History button exists on MainWindow Team Solver tab
+        assert GachaHistoryDialog._rarity_label(0) == "?"
+        assert GachaHistoryDialog._rarity_label(1) == "R"
+        assert GachaHistoryDialog._rarity_label(2) == "R"
+        assert GachaHistoryDialog._rarity_label(3) == "SR"
+        assert GachaHistoryDialog._rarity_label(4) == "SR"
+        assert GachaHistoryDialog._rarity_label(5) == "SSR"
+        assert GachaHistoryDialog._rarity_label(6) == "SSR"
+        assert GachaHistoryDialog._rarity_label(7) == "UR"
+
+        # Check Pull History button lives on MainWindow Setting tab (not Team Solver)
+        from PySide6.QtCore import Qt
+        from muvluv_assist.ui.app import _NAV_TABS
+
         cfg_path = tmp_path / "config.yaml"
         save_config(AppConfig(), cfg_path)
         win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
         try:
             assert hasattr(win, "gacha_history_btn")
             assert win.gacha_history_btn.text() == "Pull History..."
+            assert win.gacha_history_btn.isEnabled() is True
+            assert win.gacha_history_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+            setting_page = win.stack.widget(_NAV_TABS.index("Setting"))
+            team_solver_page = win.stack.widget(_NAV_TABS.index("Team Solver"))
+            assert setting_page is not None and setting_page.isAncestorOf(win.gacha_history_btn)
+            assert team_solver_page is not None and not team_solver_page.isAncestorOf(win.gacha_history_btn)
+            assert win.bridge_options_box.isAncestorOf(win.gacha_history_btn)
         finally:
             win.close()
     finally:

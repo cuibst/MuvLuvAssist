@@ -188,7 +188,7 @@ def test_ui_graph_scopes_maze_give_up_and_modal_ok():
             "buttons": [
                 {
                     "name": "ConfirmBtn",
-                    "text": "Suspend",
+                    "text": "End Dive",
                     "path": "SafeArea/GameUi/TextModalWindow/ModalFrame/Buttons/ConfirmBtn",
                     "x": 1120,
                     "y": 700,
@@ -209,6 +209,125 @@ def test_ui_graph_scopes_maze_give_up_and_modal_ok():
     assert modal_no_win.state == ScreenState.PROMO_POPUP
     assert modal_no_win.buttons["modal_ok"] == (1120, 700)
     assert "maze_give_up" not in modal_no_win.buttons
+
+
+def test_live_verified_end_dive_modal_and_suspend_path(tmp_path: Path):
+    assert MAZE_SUSPEND_BTN_PT == (1440, 921)
+
+    # Exact live MazeRouteSelection Suspend button payload
+    route_match = resolve_ui_graph(
+        {
+            "ok": True,
+            "nav": {"active_node": "GameUi/Maze"},
+            "buttons": [
+                {
+                    "canvas_order": 10,
+                    "name": "Button Variant Cancel",
+                    "path": "GameUi/Maze/Header/CancelButtonContainer/Button Variant Cancel",
+                    "text": "Suspend",
+                    "x": 1440,
+                    "y": 921,
+                },
+            ],
+        },
+        {"maze": {"phase": "RouteSelection"}},
+    )
+    assert route_match.state == ScreenState.SELECT_ROUTE
+    assert route_match.buttons["maze_give_up"] == (1440, 921)
+    assert (
+        route_match.button_paths["maze_give_up"]
+        == "GameUi/Maze/Header/CancelButtonContainer/Button Variant Cancel"
+    )
+
+    # Exact live TextModalWindow payload after clicking Suspend
+    live_modal_payload = {
+        "ok": True,
+        "nav": {
+            "active_node": "GameUi/TextModalWindow",
+            "active_window": "GameUi/TextModalWindow",
+        },
+        "buttons": [
+            {
+                "canvas_order": 20,
+                "name": "Custom First Button",
+                "path": "Frame/UnderCenter/Buttons/Custom First Button",
+                "text": "Suspend Dive",
+                "x": 960,
+                "y": 771,
+            },
+            {
+                "canvas_order": 20,
+                "name": "Cancel Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                "text": "Cancel",
+                "x": 645,
+                "y": 771,
+            },
+            {
+                "canvas_order": 20,
+                "name": "DialogCloseButton",
+                "path": "Frame/UpperRight/DialogCloseButtonContainer/DialogCloseButton",
+                "text": "",
+                "x": 1400,
+                "y": 200,
+            },
+            {
+                "canvas_order": 20,
+                "name": "Ok Button Variant",
+                "path": "Frame/UnderCenter/Buttons/Ok Button Variant",
+                "text": "End Dive",
+                "x": 1275,
+                "y": 771,
+            },
+        ],
+    }
+    modal_match = resolve_ui_graph(live_modal_payload, {"maze": {"phase": "RouteSelection"}})
+    assert modal_match.state == ScreenState.PROMO_POPUP
+    assert modal_match.node_id == "TextModalWindow"
+    assert modal_match.buttons["modal_ok"] == (1275, 771)
+    assert modal_match.button_paths["modal_ok"] == "Frame/UnderCenter/Buttons/Ok Button Variant"
+    assert "maze_give_up" not in modal_match.buttons
+
+    # Verify MazeRunner clicks "End Dive" and NEVER "Suspend Dive" or "Cancel"
+    runner, inp, logger = _make_runner(tmp_path, auto_give_up=1)
+    try:
+        runner._pending_give_up_confirm = True
+        inp.state_payload = {"in_battle": False, "maze": {"phase": "RouteSelection"}}
+        inp.ui_payload = live_modal_payload
+        assert runner.step_once() == "Auto Give Up -> Confirm"
+        assert inp.clicks == [("button", "Frame/UnderCenter/Buttons/Ok Button Variant")]
+
+        # If "End Dive" / Ok Button Variant is absent, NEVER click "Suspend Dive" or "Cancel"
+        inp.clicks.clear()
+        inp.ui_payload = {
+            "ok": True,
+            "nav": {
+                "active_node": "GameUi/TextModalWindow",
+                "active_window": "GameUi/TextModalWindow",
+            },
+            "buttons": [
+                {
+                    "canvas_order": 20,
+                    "name": "Custom First Button",
+                    "path": "Frame/UnderCenter/Buttons/Custom First Button",
+                    "text": "Suspend Dive",
+                    "x": 960,
+                    "y": 771,
+                },
+                {
+                    "canvas_order": 20,
+                    "name": "Cancel Button Variant",
+                    "path": "Frame/UnderCenter/Buttons/Cancel Button Variant",
+                    "text": "Cancel",
+                    "x": 645,
+                    "y": 771,
+                },
+            ],
+        }
+        assert runner.step_once() == "WAIT"
+        assert inp.clicks == []
+    finally:
+        logger.close()
 
 
 def test_runner_auto_give_up_end_to_end(tmp_path: Path):

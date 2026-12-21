@@ -370,7 +370,7 @@ class MazeRunner:
                 )
                 return "Auto Give Up -> Confirm"
             if ui_match is not None:
-                for raw_lbl in ("ok", "yes", "confirm", "suspend", "give up"):
+                for raw_lbl in ("end dive", "ok", "yes", "confirm", "give up"):
                     if raw_lbl in ui_match.raw_by_text:
                         pt = ui_match.raw_by_text[raw_lbl]
                         if hasattr(self.input_ctrl, "click_button"):

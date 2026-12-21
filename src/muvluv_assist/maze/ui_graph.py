@@ -83,6 +83,7 @@ _NODE_TO_SCREEN_STATE: dict[str, ScreenState] = {
     "MazeTuneUp": ScreenState.TUNE_UP,
     "MazeSearchResults": ScreenState.SEARCH_RESULTS,
     "RewardModalWindow": ScreenState.PROMO_POPUP,
+    "TextModalWindow": ScreenState.PROMO_POPUP,
     "News": ScreenState.PROMO_POPUP,
     "HelpWindow": ScreenState.PROMO_POPUP,
     "TipsTextureWindow": ScreenState.PROMO_POPUP,
@@ -394,7 +395,12 @@ def resolve_ui_graph(
             "volunteerwindow" in path or "volunteerscrollview" in path
         )
         is_idle_btn = "idleactivitywindow" in path or "idleactivitymodalframe" in path
-        is_text_modal_btn = "textmodal" in path or "modalframe" in path
+        is_text_modal_btn = (
+            "textmodal" in path
+            or "modalframe" in path
+            or norm_active_window == "TextModalWindow"
+            or norm_active_node == "TextModalWindow"
+        )
 
         if (
             is_text_modal_btn
@@ -402,11 +408,16 @@ def resolve_ui_graph(
             and not is_volunteer_btn
             and not is_bulk_btn
             and not is_idle_btn
-            and txt in ("ok", "yes", "confirm", "suspend", "give up")
+            and (
+                name == "ok button variant"
+                or "frame/undercenter/buttons/ok button variant" in path
+                or txt in ("end dive", "ok", "yes", "confirm", "give up")
+            )
             and "cancel" not in name
             and "close" not in name
             and "cancel" not in txt
             and "close" not in txt
+            and "suspend" not in txt
         ):
             _setdefault_btn("modal_ok", (x, y), raw_path)
 
@@ -570,6 +581,7 @@ def resolve_ui_graph(
         elif (
             "stopsearch" in name
             or "stopsearch" in path
+            or ("header/cancelbuttoncontainer/button variant cancel" in path and not is_text_modal_btn)
             or (
                 txt == "suspend"
                 and not is_text_modal_btn
@@ -744,7 +756,8 @@ def resolve_ui_graph(
         inferred_state = ScreenState.PROMO_POPUP
         inferred_node_id = (
             "TextModalWindow"
-            if any("textmodal" in p.lower() for p in button_paths.values())
+            if norm_active_node == "TextModalWindow"
+            or any("textmodal" in p.lower() for p in button_paths.values())
             else None
         )
     elif norm_active_node == "Maze" or (

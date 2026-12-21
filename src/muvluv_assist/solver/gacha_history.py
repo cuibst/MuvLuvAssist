@@ -242,10 +242,10 @@ def compute_summary(
             total_pulls += 1
             if entry.is_style_card:
                 style_card_count += 1
-            if entry.rarity >= 3:
+            if entry.rarity >= 5:
                 ssr_count += 1
                 found_ssr = True
-            elif entry.rarity == 2:
+            elif entry.rarity in (3, 4):
                 sr_count += 1
             else:
                 r_count += 1

@@ -86,8 +86,8 @@ def test_per_banner_stats_and_pity_counter():
                 rolled_at="2026-12-17T01:00:00+00:00",
                 results=[
                     {"slot": 1, "character_master_id": 1, "character_name": "R1", "rarity": 1, "is_style_card": False},
-                    {"slot": 2, "character_master_id": 2, "character_name": "SSR1", "rarity": 3, "is_style_card": False},
-                    {"slot": 3, "character_master_id": 3, "character_name": "SR1", "rarity": 2, "is_style_card": True},
+                    {"slot": 2, "character_master_id": 2, "character_name": "SSR1", "rarity": 5, "is_style_card": False},
+                    {"slot": 3, "character_master_id": 3, "character_name": "SR1", "rarity": 3, "is_style_card": True},
                 ],
             ),
             _roll(
@@ -95,7 +95,7 @@ def test_per_banner_stats_and_pity_counter():
                 banner_name="Pickup A",
                 rolled_at="2026-12-17T02:00:00+00:00",
                 results=[
-                    {"slot": 1, "character_master_id": 4, "character_name": "SR2", "rarity": 2, "is_style_card": False},
+                    {"slot": 1, "character_master_id": 4, "character_name": "SR2", "rarity": 3, "is_style_card": False},
                     {"slot": 2, "character_master_id": 5, "character_name": "R2", "rarity": 1, "is_style_card": False},
                 ],
             ),
@@ -141,8 +141,8 @@ def test_json_roundtrip_and_csv_export(tmp_path: Path):
     store = GachaHistoryStore()
     store.merge_rolls(
         [
-            _roll(1, banner_name="Banner A", results=[{"slot": 1, "character_master_id": 101, "character_name": "Meiya", "rarity": 3, "is_style_card": False}]),
-            _roll(2, banner_name="Banner B", is_free=True, results=[{"slot": 1, "character_master_id": 102, "character_name": "Sumika", "rarity": 2, "is_style_card": True}]),
+            _roll(1, banner_name="Banner A", results=[{"slot": 1, "character_master_id": 101, "character_name": "Meiya", "rarity": 5, "is_style_card": False}]),
+            _roll(2, banner_name="Banner B", is_free=True, results=[{"slot": 1, "character_master_id": 102, "character_name": "Sumika", "rarity": 3, "is_style_card": True}]),
         ]
     )
 
@@ -193,3 +193,31 @@ def test_account_snapshot_gacha_rolls_and_bridge_endpoint(tmp_path: Path, monkey
     res = ctrl.get_gacha_history()
     assert called == ["/gacha/history"]
     assert res == {"ok": True, "memory_db_ready": True, "gacha_rolls": [roll]}
+
+
+def test_character_rarities_enum_mapping():
+    store = GachaHistoryStore()
+    store.merge_rolls(
+        [
+            _roll(
+                100,
+                banner_name="Live Roll Structure",
+                rolled_at="2026-12-21T03:00:00+00:00",
+                results=[
+                    {"slot": 1, "character_master_id": 10, "character_name": "RUnit", "rarity": 1, "is_style_card": False},
+                    {"slot": 2, "character_master_id": 11, "character_name": "RPlusUnit", "rarity": 2, "is_style_card": False},
+                    {"slot": 3, "character_master_id": 12, "character_name": "SrUnit", "rarity": 3, "is_style_card": False},
+                    {"slot": 4, "character_master_id": 13, "character_name": "SrPlusUnit", "rarity": 4, "is_style_card": False},
+                    {"slot": 5, "character_master_id": 14, "character_name": "SsrUnit", "rarity": 5, "is_style_card": False},
+                    {"slot": 6, "character_master_id": 15, "character_name": "SsrPlusUnit", "rarity": 6, "is_style_card": False},
+                    {"slot": 7, "character_master_id": 16, "character_name": "UrUnit", "rarity": 7, "is_style_card": False},
+                ],
+            ),
+        ]
+    )
+    summary = compute_summary(store.rolls)
+    assert summary.total_pulls == 7
+    assert summary.ssr_count == 3  # rarities 5, 6, 7
+    assert summary.sr_count == 2   # rarities 3, 4
+    assert summary.r_count == 2    # rarities 1, 2
+    assert summary.pulls_since_last_ssr == 0

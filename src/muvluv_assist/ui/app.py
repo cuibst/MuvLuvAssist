@@ -848,11 +848,15 @@ class GachaHistoryDialog(QDialog):
 
     @staticmethod
     def _rarity_label(rarity: int) -> str:
-        if rarity >= 3:
+        if rarity >= 7:
+            return "UR"
+        if rarity >= 5:
             return "SSR"
-        if rarity == 2:
+        if rarity >= 3:
             return "SR"
-        return "R"
+        if rarity >= 1:
+            return "R"
+        return "?"
 
     def refresh(self) -> None:
         prev_filter = self.banner_filter_combo.currentData()
@@ -1943,6 +1947,12 @@ class MainWindow(QMainWindow):
         self.bridge_toggle_noa_btn.clicked.connect(self._toggle_noa_debugger_clicked)
         battle_layout.addWidget(self.bridge_toggle_noa_btn)
 
+        self.gacha_history_btn = QPushButton("Pull History...", battle_box)
+        self.gacha_history_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.gacha_history_btn)
+        self.gacha_history_btn.clicked.connect(self._open_gacha_history_dialog)
+        battle_layout.addWidget(self.gacha_history_btn)
+
         native_row = QHBoxLayout()
         native_row.setSpacing(6)
         self.bridge_attach_native_btn = QPushButton("Attach Native Bridge", battle_box)
@@ -1993,6 +2003,7 @@ class MainWindow(QMainWindow):
         self.bridge_attach_native_btn.setEnabled(True)
         self.bridge_detach_native_btn.setEnabled(True)
         self.bridge_uninstall_plugin_btn.setEnabled(True)
+        self.gacha_history_btn.setEnabled(True)
 
     def _build_team_solver_page(self) -> QScrollArea:
         from muvluv_assist.data.master_db import load_master_db
@@ -2062,14 +2073,9 @@ class MainWindow(QMainWindow):
         self.solver_sync_roster_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.solver_sync_roster_btn)
         self.solver_sync_roster_btn.clicked.connect(self._sync_roster_from_game)
-        self.gacha_history_btn = QPushButton("Pull History...", roster_box)
-        self.gacha_history_btn.setObjectName("ActionSecondary")
-        apply_no_focus(self.gacha_history_btn)
-        self.gacha_history_btn.clicked.connect(self._open_gacha_history_dialog)
         helper_row.addWidget(self.solver_bulk_lv_spin)
         helper_row.addWidget(self.solver_bulk_lv_btn)
         helper_row.addStretch(1)
-        helper_row.addWidget(self.gacha_history_btn)
         helper_row.addWidget(self.solver_sync_roster_btn)
         helper_row.addWidget(self.solver_save_roster_btn)
         r_layout.addLayout(helper_row)
