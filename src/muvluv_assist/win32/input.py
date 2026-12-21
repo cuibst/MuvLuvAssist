@@ -494,6 +494,10 @@ class DirectBridgeInputController:
         """Fetch full live account snapshot via `GET /account`, returning `None` if unreachable."""
         return self._get_json("/account")
 
+    def get_gacha_history(self) -> dict[str, Any] | None:
+        """Fetch live gacha pull history via `GET /gacha/history`, returning `None` if unreachable."""
+        return self._get_json("/gacha/history")
+
 
 __all__ = [
     "DEFAULT_CANONICAL_SIZE",

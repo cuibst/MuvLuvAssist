@@ -22,6 +22,7 @@ class AccountSnapshot:
     missions: list[dict[str, Any]] = field(default_factory=list)
     items: list[dict[str, Any]] = field(default_factory=list)
     currencies: list[dict[str, Any]] = field(default_factory=list)
+    gacha_rolls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def mining_level(self) -> int:
@@ -61,6 +62,7 @@ class AccountSnapshot:
             "missions": self.missions,
             "items": self.items,
             "currencies": self.currencies,
+            "gacha_rolls": self.gacha_rolls,
         }
 
 
@@ -84,6 +86,7 @@ def parse_account_snapshot(payload: dict[str, Any]) -> AccountSnapshot:
         missions=_list("missions"),
         items=_list("items"),
         currencies=_list("currencies"),
+        gacha_rolls=_list("gacha_rolls"),
     )
 
 

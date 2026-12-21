@@ -1465,6 +1465,91 @@ def test_ui_auto_give_up_spin_round_trip(tmp_path: Path):
         app.processEvents()
 
 
+def test_ui_gacha_history_dialog_filter_and_sync(tmp_path: Path):
+    from muvluv_assist.ui.app import GachaHistoryDialog
+
+    app = _qt_app()
+    hist_path = tmp_path / "gacha_history.json"
+
+    class _FakeBridge:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def get_gacha_history(self):
+            self.calls.append("history")
+            return {
+                "ok": True,
+                "memory_db_ready": True,
+                "gacha_rolls": [
+                    {
+                        "id": 10,
+                        "rolled_at": "2026-12-17T02:00:00+00:00",
+                        "gacha_detail_master_id": 1001,
+                        "gacha_master_id": 100,
+                        "banner_name": "Pickup Gacha",
+                        "banner_type": "Pickup",
+                        "is_free": False,
+                        "is_paid_only": False,
+                        "results": [
+                            {"slot": 1, "character_master_id": 1, "character_name": "Meiya", "rarity": 3, "is_style_card": False},
+                            {"slot": 2, "character_master_id": 2, "character_name": "Sumika", "rarity": 1, "is_style_card": False},
+                        ],
+                    },
+                    {
+                        "id": 11,
+                        "rolled_at": "2026-12-17T03:00:00+00:00",
+                        "gacha_detail_master_id": 2001,
+                        "gacha_master_id": 200,
+                        "banner_name": "Standard Gacha",
+                        "banner_type": "Standard",
+                        "is_free": True,
+                        "is_paid_only": False,
+                        "results": [
+                            {"slot": 1, "character_master_id": 3, "character_name": "Yui", "rarity": 2, "is_style_card": True},
+                        ],
+                    },
+                ],
+            }
+
+    fake = _FakeBridge()
+    dlg = GachaHistoryDialog(
+        hist_path,
+        native_attach=False,
+        controller_factory=lambda: fake,  # type: ignore[return-value]
+    )
+    try:
+        assert dlg.table.rowCount() == 0
+        res = dlg.sync_from_game()
+        assert res == (2, 2)
+        assert hist_path.is_file()
+        assert dlg.table.rowCount() == 3
+        assert "3 pulls" in dlg.summary_lbl.text()
+        assert "SSR: 1" in dlg.summary_lbl.text()
+        assert "Pulls since last SSR: 2" in dlg.summary_lbl.text()
+
+        # Filter to Pickup Gacha
+        idx = dlg.banner_filter_combo.findData("Pickup Gacha")
+        assert idx >= 0
+        dlg.banner_filter_combo.setCurrentIndex(idx)
+        app.processEvents()
+        assert dlg.table.rowCount() == 2
+        assert "Pickup Gacha: 2 pulls" in dlg.summary_lbl.text()
+        assert "Pulls since last SSR: 1" in dlg.summary_lbl.text()
+
+        # Check Pull History button exists on MainWindow Team Solver tab
+        cfg_path = tmp_path / "config.yaml"
+        save_config(AppConfig(), cfg_path)
+        win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+        try:
+            assert hasattr(win, "gacha_history_btn")
+            assert win.gacha_history_btn.text() == "Pull History..."
+        finally:
+            win.close()
+    finally:
+        dlg.close()
+        app.processEvents()
+
+
 
 
 

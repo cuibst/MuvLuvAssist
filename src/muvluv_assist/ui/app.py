@@ -16,16 +16,19 @@ import threading
 from PySide6.QtCore import QPoint, Qt, QThread, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QCompleter,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLayout,
     QLineEdit,
@@ -41,6 +44,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -751,6 +756,223 @@ class MazeWorker(QThread):
                 except Exception:
                     pass
             logger.close()
+
+
+class GachaHistoryDialog(QDialog):
+    """Modal viewer, bridge syncer, and CSV exporter for archived Gacha pull history."""
+
+    def __init__(
+        self,
+        history_path: Path,
+        *,
+        bridge_url: str = "http://127.0.0.1:8766",
+        bridge_timeout_sec: float = 1.5,
+        native_attach: bool = True,
+        process_name: str = "muv_luv_girlsgardenx_cl.exe",
+        delivery_mode: str = "manual_map",
+        loader_dir: str = "",
+        parent: QWidget | None = None,
+        controller_factory: Callable[[], DirectBridgeInputController] | None = None,
+        attach_fn: Callable[..., object] | None = None,
+        on_log: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.history_path = Path(history_path)
+        self.bridge_url = bridge_url
+        self.bridge_timeout_sec = float(bridge_timeout_sec)
+        self.native_attach = bool(native_attach)
+        self.process_name = process_name
+        self.delivery_mode = delivery_mode
+        self.loader_dir = loader_dir
+        self._controller_factory = controller_factory
+        self._attach_fn = attach_fn or ensure_native_bridge_attached
+        self._on_log = on_log
+
+        self.setWindowTitle("Gacha Pull History")
+        self.resize(780, 500)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
+        top_row.addWidget(QLabel("Banner:", self))
+        self.banner_filter_combo = _NoWheelComboBox(self)
+        self.banner_filter_combo.currentIndexChanged.connect(self._render_current_filter)
+        top_row.addWidget(self.banner_filter_combo, 1)
+
+        self.sync_btn = QPushButton("Sync Pulls from Game", self)
+        self.sync_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.sync_btn)
+        self.sync_btn.clicked.connect(self.sync_from_game)
+        top_row.addWidget(self.sync_btn)
+
+        self.export_btn = QPushButton("Export CSV...", self)
+        self.export_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.export_btn)
+        self.export_btn.clicked.connect(self._export_csv_clicked)
+        top_row.addWidget(self.export_btn)
+        root.addLayout(top_row)
+
+        self.summary_lbl = QLabel("", self)
+        self.summary_lbl.setWordWrap(True)
+        root.addWidget(self.summary_lbl)
+
+        self.table = QTableWidget(0, 5, self)
+        self.table.setHorizontalHeaderLabels(["Rolled At", "Banner", "Character", "Rarity", "Type"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().setVisible(False)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        root.addWidget(self.table, 1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_btn = QPushButton("Close", self)
+        close_btn.setObjectName("ActionSecondary")
+        apply_no_focus(close_btn)
+        close_btn.clicked.connect(self.accept)
+        close_row.addWidget(close_btn)
+        root.addLayout(close_row)
+
+        from muvluv_assist.solver.gacha_history import load_gacha_history
+
+        self.store = load_gacha_history(self.history_path)
+        self.refresh()
+
+    @staticmethod
+    def _rarity_label(rarity: int) -> str:
+        if rarity >= 3:
+            return "SSR"
+        if rarity == 2:
+            return "SR"
+        return "R"
+
+    def refresh(self) -> None:
+        prev_filter = self.banner_filter_combo.currentData()
+        self.banner_filter_combo.blockSignals(True)
+        self.banner_filter_combo.clear()
+        self.banner_filter_combo.addItem("All Banners", None)
+        for name in self.store.banner_names():
+            self.banner_filter_combo.addItem(name, name)
+        if prev_filter is not None:
+            idx = self.banner_filter_combo.findData(prev_filter)
+            self.banner_filter_combo.setCurrentIndex(max(0, idx))
+        self.banner_filter_combo.blockSignals(False)
+        self._render_current_filter()
+
+    def _render_current_filter(self) -> None:
+        from muvluv_assist.solver.gacha_history import compute_summary
+
+        selected_banner = self.banner_filter_combo.currentData()
+        rolls = self.store.filtered_rolls(selected_banner)
+        label = str(selected_banner) if selected_banner else "All Banners"
+        summary = compute_summary(rolls, banner_name=label)
+        self.summary_lbl.setText(
+            f"{label}: {summary.total_pulls} pulls ({summary.total_rolls} rolls) | "
+            f"SSR: {summary.ssr_count} ({summary.ssr_rate_pct:.2f}%) | "
+            f"SR: {summary.sr_count} | R: {summary.r_count} | "
+            f"Pulls since last SSR: {summary.pulls_since_last_ssr}"
+        )
+
+        rows: list[tuple[str, str, str, str, str]] = []
+        for roll in rolls:
+            for entry in sorted(roll.results, key=lambda e: e.slot, reverse=True):
+                char_label = entry.character_name or f"#{entry.character_master_id}"
+                entry_type = "Style Card" if entry.is_style_card else (roll.banner_type or "Character")
+                rows.append(
+                    (
+                        roll.rolled_at,
+                        roll.banner_name,
+                        char_label,
+                        self._rarity_label(entry.rarity),
+                        entry_type,
+                    )
+                )
+
+        self.table.setRowCount(len(rows))
+        for row_idx, row_vals in enumerate(rows):
+            for col_idx, text in enumerate(row_vals):
+                self.table.setItem(row_idx, col_idx, QTableWidgetItem(text))
+
+    def sync_from_game(self) -> tuple[int, int] | None:
+        from muvluv_assist.solver.gacha_history import save_gacha_history
+
+        if self.native_attach:
+            attach_res = self._attach_fn(
+                bridge_url=self.bridge_url,
+                process_name=self.process_name,
+                delivery_mode=self.delivery_mode,
+                loader_dir=self.loader_dir,
+            )
+            if self._on_log is not None and hasattr(attach_res, "message"):
+                level = "INFO" if getattr(attach_res, "ok", False) else "WARN"
+                self._on_log(f"[{level}] [NativeBridge] {attach_res.message}")
+
+        ctrl = (
+            self._controller_factory()
+            if self._controller_factory is not None
+            else DirectBridgeInputController(
+                cooldown_sec=0.0,
+                bridge_url=self.bridge_url,
+                timeout_sec=self.bridge_timeout_sec,
+            )
+        )
+        raw_rolls: list[dict] | None = None
+        if hasattr(ctrl, "get_gacha_history"):
+            hist = ctrl.get_gacha_history()
+            if isinstance(hist, dict) and hist.get("ok") and isinstance(hist.get("gacha_rolls"), list):
+                raw_rolls = hist["gacha_rolls"]
+
+        if raw_rolls is None and hasattr(ctrl, "get_account_snapshot"):
+            acct = ctrl.get_account_snapshot()
+            if isinstance(acct, dict) and acct.get("ok") and isinstance(acct.get("gacha_rolls"), list):
+                raw_rolls = acct["gacha_rolls"]
+
+        if raw_rolls is None:
+            QMessageBox.warning(
+                self,
+                "Sync Pull History Failed",
+                f"Direct Bridge is not reachable at {self.bridge_url}/gacha/history.",
+            )
+            return None
+
+        added, total = self.store.merge_rolls(raw_rolls)
+        save_gacha_history(self.store, self.history_path)
+        self.refresh()
+        if self._on_log is not None:
+            self._on_log(
+                f"[INFO] Gacha pull history synced: +{added} new roll(s), {total} total archived."
+            )
+        return added, total
+
+    def _export_csv_clicked(self) -> None:
+        from muvluv_assist.solver.gacha_history import export_gacha_history_csv
+
+        default_name = str(self.history_path.with_suffix(".csv"))
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Gacha Pull History CSV",
+            default_name,
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not chosen:
+            return
+        selected_banner = self.banner_filter_combo.currentData()
+        count = export_gacha_history_csv(self.store, Path(chosen), banner_name=selected_banner)
+        if self._on_log is not None:
+            self._on_log(f"[INFO] Exported {count} gacha pull row(s) to {chosen}")
+        QMessageBox.information(
+            self,
+            "Export Complete",
+            f"Exported {count} pull row(s) to:\n{chosen}",
+        )
 
 
 class MainWindow(QMainWindow):
@@ -1840,9 +2062,14 @@ class MainWindow(QMainWindow):
         self.solver_sync_roster_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.solver_sync_roster_btn)
         self.solver_sync_roster_btn.clicked.connect(self._sync_roster_from_game)
+        self.gacha_history_btn = QPushButton("Pull History...", roster_box)
+        self.gacha_history_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.gacha_history_btn)
+        self.gacha_history_btn.clicked.connect(self._open_gacha_history_dialog)
         helper_row.addWidget(self.solver_bulk_lv_spin)
         helper_row.addWidget(self.solver_bulk_lv_btn)
         helper_row.addStretch(1)
+        helper_row.addWidget(self.gacha_history_btn)
         helper_row.addWidget(self.solver_sync_roster_btn)
         helper_row.addWidget(self.solver_save_roster_btn)
         r_layout.addLayout(helper_row)
@@ -1989,6 +2216,21 @@ class MainWindow(QMainWindow):
         save_roster(self._solver_roster, self._solver_roster_path)
         self.append_log(f"[INFO] Saved roster to {self._solver_roster_path}")
 
+    def _open_gacha_history_dialog(self) -> None:
+        history_path = self._solver_roster_path.parent / "gacha_history.json"
+        dlg = GachaHistoryDialog(
+            history_path,
+            bridge_url=self.cfg.window.bridge_url,
+            bridge_timeout_sec=self.cfg.window.bridge_timeout_sec,
+            native_attach=bool(getattr(self.cfg.window, "native_attach", True)),
+            process_name=self.cfg.window.process_name,
+            delivery_mode=self.cfg.window.native_delivery_mode,
+            loader_dir=self.cfg.window.native_loader_dir,
+            parent=self,
+            on_log=self.append_log,
+        )
+        dlg.exec()
+
     def _sync_roster_from_game(self) -> None:
         from muvluv_assist.solver.account_sync import (
             format_account_summary,
@@ -2054,6 +2296,18 @@ class MainWindow(QMainWindow):
             snap_path = self._solver_roster_path.parent / "account_snapshot.json"
             save_account_snapshot(snapshot, snap_path)
             summary = format_account_summary(snapshot)
+            if snapshot.gacha_rolls:
+                from muvluv_assist.solver.gacha_history import (
+                    load_gacha_history,
+                    save_gacha_history,
+                )
+
+                hist_path = self._solver_roster_path.parent / "gacha_history.json"
+                hist_store = load_gacha_history(hist_path)
+                added, total = hist_store.merge_rolls(snapshot.gacha_rolls)
+                save_gacha_history(hist_store, hist_path)
+                if added > 0:
+                    summary = f"{summary} | +{added} gacha roll(s) archived ({total} total)"
             self.append_log(f"[INFO] Full account synced ({summary})")
         else:
             self.append_log(f"[INFO] Synced {count} owned units from MemoryDB")
