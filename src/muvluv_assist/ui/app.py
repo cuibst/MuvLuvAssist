@@ -296,6 +296,9 @@ _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
     "Artifact - DEF": "Physical",
     "Artifact - AS": "Physical",
     "Artifact - CRT": "Physical",
+    "Artifact Crystal - HP": "Physical",
+    "Artifact Crystal - ATK": "Physical",
+    "Artifact Crystal - DEF": "Physical",
 }
 
 def _resolve_ui_dir() -> Path:

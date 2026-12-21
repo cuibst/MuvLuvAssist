@@ -96,7 +96,6 @@ class ScreenState(str, Enum):
     EVENT = "EVENT"
     REST = "REST"
     SHOP = "SHOP"
-    WORKSHOP = "WORKSHOP"
     SUPPORT_TYPE = "SUPPORT_TYPE"
     SUPPORT_LIST = "SUPPORT_LIST"
     SELECT_HELPER = "SELECT_HELPER"

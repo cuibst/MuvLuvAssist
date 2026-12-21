@@ -445,8 +445,6 @@ def resolve_ui_graph(
             _setdefault_btn("quest_exercises", (x, y), raw_path)
         elif name == "mainquest" or "questtop/container/mainquest" in path:
             _setdefault_btn("quest_main", (x, y), raw_path)
-        elif txt == "finish crafting":
-            _setdefault_btn("finish_crafting", (x, y), raw_path)
         elif (
             "scale button variant mainqueststandby" in name
             or "scale button variant mainqueststandby" in path
@@ -558,7 +556,12 @@ def resolve_ui_graph(
             _setdefault_btn("take_ore", (x, y), raw_path)
         elif txt == "rest" and ("rest" in name or "rest" in path):
             _setdefault_btn("rest", (x, y), raw_path)
-        elif txt == "leave" and "selection" not in path and "decisionlayout" not in path:
+        elif (
+            "mazecraft/container/leave button" in path
+            or "mazeshop/container/leave button" in path
+            or ("mazecraft" in path and txt == "finish crafting")
+            or (txt == "leave" and "selection" not in path and "decisionlayout" not in path)
+        ):
             _setdefault_btn("leave", (x, y), raw_path)
         elif txt == "done":
             _setdefault_btn("done", (x, y), raw_path)

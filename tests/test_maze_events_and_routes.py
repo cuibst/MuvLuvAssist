@@ -686,6 +686,81 @@ def test_item_selection_and_workshop_resolution_barriers_and_handlers(tmp_path: 
         logger_fb.close()
 
 
+def test_workshop_finish_crafting_scoping_and_exit_issue_11(tmp_path: Path) -> None:
+    assert not hasattr(ScreenState, "WORKSHOP")
+
+    # Exact Issue #11 /ui payload: MazeCraft Leave Button labeled "Finish Crafting"
+    issue_11_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/Maze"},
+        "buttons": [
+            {
+                "name": "Leave Button",
+                "path": "GameUi/Maze/MazeCraft/Container/Leave Button",
+                "text": "Finish Crafting",
+                "x": 1760,
+                "y": 930,
+                "interactable": True,
+            }
+        ],
+    }
+    issue_11_state = {
+        "ok": True,
+        "in_battle": False,
+        "maze": {"phase": "Workshop", "area": 25, "ore": 100},
+    }
+    match = resolve_ui_graph(issue_11_ui, issue_11_state)
+    assert match.state == ScreenState.SHOP
+    assert match.node_id == "MazeWorkshop"
+    assert match.buttons["leave"] == (1760, 930)
+    assert match.button_paths["leave"] == "GameUi/Maze/MazeCraft/Container/Leave Button"
+    assert "finish_crafting" not in match.buttons
+
+    # Negative scoping: unrelated "Finish Crafting" outside MazeCraft must NOT map to "leave"
+    unrelated_ui = {
+        "ok": True,
+        "nav": {"in_transition": False, "active_node": "GameUi/Home"},
+        "buttons": [
+            {
+                "name": "SomeButton",
+                "path": "GameUi/SomeModal/Container/Confirm Button",
+                "text": "Finish Crafting",
+                "x": 960,
+                "y": 540,
+                "interactable": True,
+            }
+        ],
+    }
+    unrelated_match = resolve_ui_graph(unrelated_ui, {"ok": True, "in_battle": False})
+    assert "leave" not in unrelated_match.buttons
+    assert "finish_crafting" not in unrelated_match.buttons
+
+    # MazeRunner exits Workshop cleanly via scoped "leave" button with zero OCR
+    inp = _MockBridgeInput(
+        ui_sequence=[issue_11_ui],
+        state_sequence=[issue_11_state],
+    )
+    win = _NoopWindowController()
+    ocr = _FakeOcr()
+    logger = AssistLogger(tmp_path / "workshop_issue_11")
+    try:
+        runner = MazeRunner(
+            AppConfig(window=WindowConfig(screenshot_interval_sec=0.0)),
+            win,  # type: ignore[arg-type]
+            inp,  # type: ignore[arg-type]
+            ocr,  # type: ignore[arg-type]
+            logger,
+            hotkey_checker=lambda _vk: False,
+            sleep_fn=lambda _s: None,
+        )
+        assert runner.step_once() == "Workshop -> leave"
+        assert inp.button_clicks[-1][0] == "GameUi/Maze/MazeCraft/Container/Leave Button"
+        assert win.capture_calls == 0
+        assert ocr.calls == 0
+    finally:
+        logger.close()
+
+
 def test_maze_runner_multi_option_route_zero_ocr_and_older_dll_fallback(tmp_path: Path) -> None:
     # 1. Multi-option MemoryDB zero-OCR selection with reward tie-break & screen_size scaling
     route_ui_unselected = {

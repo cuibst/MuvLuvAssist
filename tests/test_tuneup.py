@@ -2505,3 +2505,50 @@ def test_classify_card_button_recognizes_use_across_white_pink_cyan(tmp_path: Pa
     finally:
         logger.close()
 
+
+def test_artifact_crystal_tuneup_mappings_and_no_cross_match():
+    from muvluv_assist.ui.app import _DEFAULT_SUBTAB_BY_ITEM, _TUNEUP_ITEMS_BY_TAB_SUBTAB
+
+    crystal_items = (
+        "Artifact Crystal - HP",
+        "Artifact Crystal - ATK",
+        "Artifact Crystal - DEF",
+    )
+    for subtab in ("Physical", "EN", "Agile"):
+        tab_items = _TUNEUP_ITEMS_BY_TAB_SUBTAB[("Artifacts", subtab)]
+        for item in crystal_items:
+            assert item in tab_items
+
+    for item in crystal_items:
+        assert _DEFAULT_SUBTAB_BY_ITEM[item] == "Physical"
+
+    live_opts = [
+        {
+            "option_id": 1,
+            "kind": "artifact",
+            "category": "Artifacts",
+            "sub_tab": "Physical",
+            "name": "Artifact - HP",
+            "cost_x1": 10,
+        },
+        {
+            "option_id": 2,
+            "kind": "artifact",
+            "category": "Artifacts",
+            "sub_tab": "Physical",
+            "name": "Artifact Crystal - HP",
+            "cost_x1": 25,
+        },
+    ]
+    rule_base = TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact - HP")
+    rule_crystal = TuneUpRule(tab="Artifacts", sub_tab="Physical", item="Artifact Crystal - HP")
+
+    matched_base = TuneUpSpender._match_live_option(rule_base, "Artifacts", live_opts)
+    matched_crystal = TuneUpSpender._match_live_option(rule_crystal, "Artifacts", live_opts)
+    assert matched_base is not None and matched_base["option_id"] == 1
+    assert matched_crystal is not None and matched_crystal["option_id"] == 2
+
+    # Ensure no cross-matching when only the sibling item is present
+    assert TuneUpSpender._match_live_option(rule_crystal, "Artifacts", [live_opts[0]]) is None
+    assert TuneUpSpender._match_live_option(rule_base, "Artifacts", [live_opts[1]]) is None
+
