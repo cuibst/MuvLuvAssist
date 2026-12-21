@@ -2273,6 +2273,24 @@ class MainWindow(QMainWindow):
             "Uses live squad HP, KO count, and relics to avoid Risky/lethal battles when injured."
         )
         route_layout.addWidget(self.route_smart_risk_check)
+        give_up_row = QHBoxLayout()
+        give_up_row.setSpacing(6)
+        give_up_row.addWidget(QLabel("Auto Give Up:", route_box))
+        self.auto_give_up_spin = QSpinBox(route_box)
+        self.auto_give_up_spin.setRange(0, 20)
+        self.auto_give_up_spin.setSpecialValueText("Off")
+        self.auto_give_up_spin.setSuffix(" battle(s)")
+        self.auto_give_up_spin.setFixedWidth(96)
+        self.auto_give_up_help = make_help_badge(
+            "Automatically Suspend/Give Up the Maze Dive run on the next Route Selection "
+            "after winning N battles (0 = disabled; set to 1 to farm Tsumiya Core on high areas "
+            "after the first fight).",
+            route_box,
+        )
+        give_up_row.addWidget(self.auto_give_up_spin)
+        give_up_row.addWidget(self.auto_give_up_help)
+        give_up_row.addStretch(1)
+        route_layout.addLayout(give_up_row)
 
         row2 = QHBoxLayout()
         row2.setSpacing(8)
@@ -2661,6 +2679,7 @@ class MainWindow(QMainWindow):
                 route_items.append((label, False))
         self.route_editor.set_items(route_items)
         self.route_smart_risk_check.setChecked(bool(cfg.route.smart_risk_routing))
+        self.auto_give_up_spin.setValue(max(0, int(cfg.route.auto_give_up_after_battles)))
 
         self.tuneup_tracker_check.setChecked(bool(cfg.tune_up.use_tracker))
         self._tuneup_item_modes.clear()
@@ -2795,6 +2814,7 @@ class MainWindow(QMainWindow):
                 cfg.route,
                 priority=selected_routes,
                 smart_risk_routing=self.route_smart_risk_check.isChecked(),
+                auto_give_up_after_battles=int(self.auto_give_up_spin.value()),
             ),
             tune_up=replace(
                 cfg.tune_up,

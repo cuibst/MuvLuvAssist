@@ -50,6 +50,7 @@ from muvluv_assist.vision.roi import (
     LOBBY_ARROW_LEFT_PT,
     LOBBY_ARROW_RIGHT_PT,
     LOBBY_PREPARE_PT,
+    MAZE_SUSPEND_BTN_PT,
     PREP_EXPLORE_PT,
     PROMO_CLOSE_X,
     PROMO_OK_CENTER,
@@ -209,6 +210,9 @@ class MazeRunner:
         self._last_min_hp_pct: int | None = None
         self._run_completion_pending: bool = False
         self._tuneup_done_for_run: bool = False
+        self._run_battles_won: int = 0
+        self._in_battle_this_step: bool = False
+        self._pending_give_up_confirm: bool = False
         self._area_adjust_steps: int = 0
         self._combat_wait_logged: bool = False
         self._unknown_wait_logged: bool = False
@@ -342,12 +346,56 @@ class MazeRunner:
         if obs.ore is not None:
             self.current_ore = obs.ore
 
+    def _reset_auto_give_up_state(self) -> None:
+        self._run_battles_won = 0
+        self._in_battle_this_step = False
+        self._pending_give_up_confirm = False
+
     def _handle_promo(
         self,
         obs: ScreenObservation,
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
+        if self._pending_give_up_confirm:
+            ui_match = self._tick_ui_match
+            if ui_match is not None and "modal_ok" in ui_match.buttons:
+                clicked, btn_src = self._click_ui_key(
+                    hwnd, "modal_ok", PROMO_OK_CENTER, client_size
+                )
+                if not clicked:
+                    return "WAIT"
+                self.logger.status(
+                    f"[Run #{self.run_num} | Area {self._area_str()}] [{btn_src}] Auto Give Up -> confirming modal OK"
+                )
+                return "Auto Give Up -> Confirm"
+            if ui_match is not None:
+                for raw_lbl in ("ok", "yes", "confirm", "suspend", "give up"):
+                    if raw_lbl in ui_match.raw_by_text:
+                        pt = ui_match.raw_by_text[raw_lbl]
+                        if hasattr(self.input_ctrl, "click_button"):
+                            try:
+                                clicked = bool(
+                                    self.input_ctrl.click_button("", pt, client_size, text=raw_lbl)
+                                )
+                            except OSError:
+                                return "WAIT"
+                        else:
+                            clicked = self._click(hwnd, pt, client_size)
+                        if not clicked:
+                            return "WAIT"
+                        self.logger.status(
+                            f"[Run #{self.run_num} | Area {self._area_str()}] [UI] Auto Give Up -> confirming modal OK"
+                        )
+                        return "Auto Give Up -> Confirm"
+                if (
+                    "close_x" in ui_match.buttons
+                    or "auto_cancel" in ui_match.buttons
+                    or "cancel" in ui_match.raw_by_text
+                    or "close" in ui_match.raw_by_text
+                ):
+                    return "WAIT"
+
         hdr_lower = obs.header_text.lower()
         ui_close_pt = (
             self._tick_ui_match.buttons.get("popup_close")
@@ -377,6 +425,7 @@ class MazeRunner:
             return False
         self.completed_runs += 1
         self._run_completion_pending = False
+        self._reset_auto_give_up_state()
         self._last_min_hp_pct = None
         self.current_progress = None
         self.logger.status(
@@ -478,6 +527,7 @@ class MazeRunner:
     ) -> str:
         if self._finalize_pending_run(ScreenState.LOBBY.value):
             return "STOP"
+        self._reset_auto_give_up_state()
 
         if self.cfg.start_area.mode in ("fixed", "progression"):
             if obs.area is None:
@@ -554,6 +604,7 @@ class MazeRunner:
         self._area_adjust_steps = 0
         self._last_skip_click_at = None
         self._last_min_hp_pct = None
+        self._reset_auto_give_up_state()
         self._enforce_battle_pacing()
         clicked, btn_src = self._click_ui_key(hwnd, "explore", PREP_EXPLORE_PT, client_size)
         if not clicked:
@@ -915,6 +966,41 @@ class MazeRunner:
         *,
         get_bgr: Callable[[], np.ndarray | None] | None = None,
     ) -> str:
+        target_battles = int(self.cfg.route.auto_give_up_after_battles)
+        if target_battles > 0 and self._run_battles_won >= target_battles:
+            ui_match = self._tick_ui_match
+            if ui_match is not None and "maze_give_up" in ui_match.buttons:
+                clicked, btn_src = self._click_ui_key(
+                    hwnd, "maze_give_up", MAZE_SUSPEND_BTN_PT, client_size
+                )
+            elif ui_match is not None and any(
+                k in ui_match.raw_by_text for k in ("suspend", "give up")
+            ):
+                btn_src = "UI"
+                raw_key = "suspend" if "suspend" in ui_match.raw_by_text else "give up"
+                pt = ui_match.raw_by_text[raw_key]
+                if hasattr(self.input_ctrl, "click_button"):
+                    try:
+                        clicked = bool(
+                            self.input_ctrl.click_button("", pt, client_size, text=raw_key)
+                        )
+                    except OSError:
+                        return "WAIT"
+                else:
+                    clicked = self._click(hwnd, pt, client_size)
+            else:
+                btn_src = "Fallback"
+                clicked = self._click(hwnd, MAZE_SUSPEND_BTN_PT, client_size)
+            if not clicked:
+                return "WAIT"
+            self._pending_give_up_confirm = True
+            self._empty_route_polls = 0
+            self.logger.status(
+                f"[Run #{self.run_num} | Area {self._area_str()} | {self._prog_str()}] "
+                f"[{btn_src}] Auto Give Up triggered (battles_won={self._run_battles_won} >= target={target_battles}) -> clicking Suspend"
+            )
+            return "Auto Give Up -> Suspend"
+
         live_maze = (self._tick_live_state or {}).get("maze") or {}
         route_opts = live_maze.get("route_options")
         if (
@@ -1533,6 +1619,7 @@ class MazeRunner:
         hwnd: int,
         client_size: tuple[int, int],
     ) -> str:
+        self._reset_auto_give_up_state()
         self._run_completion_pending = True
         clicked, btn_src = self._click_ui_key(hwnd, "next", _NEXT_CTA_PT, client_size)
         if not clicked:
@@ -1562,6 +1649,7 @@ class MazeRunner:
                 f"[Run #{self.run_num} | Tune-up] Stale TuneUp phase on Maze Lobby -> WAIT"
             )
             return "WAIT"
+        self._pending_give_up_confirm = False
         self._run_completion_pending = True
         if (
             not self._is_dry_run()
@@ -2052,6 +2140,7 @@ class MazeRunner:
             else:
                 self._area_source = "OCR"
 
+        prev_state = self.last_state
         self.last_state = obs.state
 
         if obs.state == ScreenState.TRANSITION:
@@ -2071,6 +2160,25 @@ class MazeRunner:
                     f"[Run #{self.run_num}] UNKNOWN screen (header={obs.header_text!r}) -> waiting"
                 )
             return "WAIT"
+
+        if obs.state == ScreenState.COMBAT:
+            self._in_battle_this_step = True
+        elif obs.state == ScreenState.DEFEAT:
+            self._in_battle_this_step = False
+        elif obs.state == ScreenState.VICTORY:
+            if self._in_battle_this_step or prev_state != ScreenState.VICTORY:
+                self._run_battles_won += 1
+                self._in_battle_this_step = False
+        elif self._in_battle_this_step and obs.state in (
+            ScreenState.SELECT_RELIC,
+            ScreenState.SELECT_ROUTE,
+            ScreenState.SHOP,
+            ScreenState.EVENT,
+            ScreenState.REST,
+            ScreenState.SEARCH_RESULTS,
+        ):
+            self._run_battles_won += 1
+            self._in_battle_this_step = False
 
         if not (
             obs.state == ScreenState.LOBBY
@@ -2156,7 +2264,14 @@ class MazeRunner:
             ),
         }
         handler = handlers.get(obs.state)
-        if handler is None:
+        if (
+            self._pending_give_up_confirm
+            and self._tick_ui_match is not None
+            and "modal_ok" in self._tick_ui_match.buttons
+            and obs.state != ScreenState.PROMO_POPUP
+        ):
+            action_result = self._handle_promo(obs, info.hwnd, client_size)
+        elif handler is None:
             nav_action = self._delegate_to_navigator(
                 obs.state, location, info.hwnd, client_size, _ensure_frame
             )

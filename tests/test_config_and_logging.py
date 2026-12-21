@@ -311,3 +311,13 @@ def test_main_quest_config_defaults_roundtrip_and_validation(tmp_path):
     with pytest.raises(ValueError, match="main_quest.max_defeat_retries"):
         validate_config(AppConfig(main_quest=MainQuestConfig(max_defeat_retries=-1)))
 
+
+def test_route_auto_give_up_config_validation():
+    from muvluv_assist.config import RouteConfig
+
+    cfg = AppConfig()
+    assert cfg.route.auto_give_up_after_battles == 0
+    validate_config(AppConfig(route=RouteConfig(auto_give_up_after_battles=3)))
+    with pytest.raises(ValueError, match="auto_give_up_after_battles"):
+        validate_config(AppConfig(route=RouteConfig(auto_give_up_after_battles=-1)))
+

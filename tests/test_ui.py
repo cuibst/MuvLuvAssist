@@ -1439,6 +1439,32 @@ def test_ui_main_quest_tab_help_badges_installer_and_status(tmp_path: Path, monk
         app.processEvents()
 
 
+def test_ui_auto_give_up_spin_round_trip(tmp_path: Path):
+    from muvluv_assist.config import RouteConfig
+
+    app = _qt_app()
+    cfg_path = tmp_path / "config.yaml"
+    save_config(AppConfig(), cfg_path)
+
+    win = MainWindow(config_path=cfg_path, log_dir=tmp_path / "logs")
+    try:
+        assert win.auto_give_up_spin.minimum() == 0
+        assert win.auto_give_up_spin.maximum() == 20
+        assert win.auto_give_up_spin.specialValueText() == "Off"
+        assert win.auto_give_up_spin.suffix() == " battle(s)"
+        assert win.auto_give_up_spin.value() == 0
+
+        win.auto_give_up_spin.setValue(2)
+        out_cfg = win.to_config()
+        assert out_cfg.route.auto_give_up_after_battles == 2
+
+        win.load_from_config(AppConfig(route=RouteConfig(auto_give_up_after_battles=5)))
+        assert win.auto_give_up_spin.value() == 5
+    finally:
+        win.close()
+        app.processEvents()
+
+
 
 
 

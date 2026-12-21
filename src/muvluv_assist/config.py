@@ -119,6 +119,7 @@ class RouteConfig:
     rest_hp_threshold: int = 60
     smart_risk_routing: bool = False
     risky_battle_min_hp: int = 70
+    auto_give_up_after_battles: int = 0
 
 
 @dataclass
@@ -457,6 +458,9 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError(
             f"Invalid combat.on_defeat {cfg.combat.on_defeat!r}; expected one of {VALID_DEFEAT_MODES}"
         )
+
+    if cfg.route.auto_give_up_after_battles < 0:
+        raise ValueError("route.auto_give_up_after_battles must be >= 0")
 
     if cfg.tune_up.spend_mode not in VALID_SPEND_MODES:
         raise ValueError(

@@ -394,6 +394,21 @@ def resolve_ui_graph(
             "volunteerwindow" in path or "volunteerscrollview" in path
         )
         is_idle_btn = "idleactivitywindow" in path or "idleactivitymodalframe" in path
+        is_text_modal_btn = "textmodal" in path or "modalframe" in path
+
+        if (
+            is_text_modal_btn
+            and not is_reward_btn
+            and not is_volunteer_btn
+            and not is_bulk_btn
+            and not is_idle_btn
+            and txt in ("ok", "yes", "confirm", "suspend", "give up")
+            and "cancel" not in name
+            and "close" not in name
+            and "cancel" not in txt
+            and "close" not in txt
+        ):
+            _setdefault_btn("modal_ok", (x, y), raw_path)
 
         if "hardbattle/hardrankingbutton" in path or "mapcontainer/hardmapcomponent" in path:
             has_mq_hard_marker = True
@@ -552,6 +567,16 @@ def resolve_ui_graph(
             _setdefault_btn("skip", (x, y), raw_path)
         elif txt == "select route":
             _setdefault_btn("select_route", (x, y), raw_path)
+        elif (
+            "stopsearch" in name
+            or "stopsearch" in path
+            or (
+                txt == "suspend"
+                and not is_text_modal_btn
+                and (norm_active_node == "Maze" or "maze" in path or "mazeheader" in path)
+            )
+        ):
+            _setdefault_btn("maze_give_up", (x, y), raw_path)
         elif txt == "take ore":
             _setdefault_btn("take_ore", (x, y), raw_path)
         elif txt == "rest" and ("rest" in name or "rest" in path):
@@ -707,7 +732,7 @@ def resolve_ui_graph(
     elif norm_active_window is not None:
         if norm_active_window in _NODE_TO_SCREEN_STATE:
             inferred_state = _NODE_TO_SCREEN_STATE[norm_active_window]
-        elif "popup_close" in mapped or "close_x" in mapped:
+        elif "popup_close" in mapped or "close_x" in mapped or "modal_ok" in mapped:
             inferred_state = ScreenState.PROMO_POPUP
         else:
             inferred_state = ScreenState.OUTSIDE_MAZE
@@ -715,6 +740,13 @@ def resolve_ui_graph(
     elif ctx.has_reward_modal and ("popup_close" in mapped or "close_x" in mapped):
         inferred_state = ScreenState.PROMO_POPUP
         inferred_node_id = "RewardModalWindow"
+    elif ctx.has_modal and "modal_ok" in mapped:
+        inferred_state = ScreenState.PROMO_POPUP
+        inferred_node_id = (
+            "TextModalWindow"
+            if any("textmodal" in p.lower() for p in button_paths.values())
+            else None
+        )
     elif norm_active_node == "Maze" or (
         norm_active_node is not None and norm_active_node in _NODE_TO_SCREEN_STATE
     ):
@@ -761,7 +793,7 @@ def resolve_ui_graph(
         else:
             inferred_state = _NODE_TO_SCREEN_STATE[norm_active_node]
             inferred_node_id = norm_active_node
-    elif ctx.has_modal and ("popup_close" in mapped or "close_x" in mapped):
+    elif ctx.has_modal and ("popup_close" in mapped or "close_x" in mapped or "modal_ok" in mapped):
         inferred_state = ScreenState.PROMO_POPUP
         if ctx.has_reward_modal:
             inferred_node_id = "RewardModalWindow"
