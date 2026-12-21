@@ -244,6 +244,9 @@ _TUNEUP_ITEMS_BY_TAB_SUBTAB: dict[tuple[str, str], tuple[str, ...]] = {
         "Artifact - DEF",
         "Artifact - AS",
         "Artifact - CRT",
+        "Artifact Crystal - HP",
+        "Artifact Crystal - ATK",
+        "Artifact Crystal - DEF",
     ),
     ("Artifacts", "EN"): (
         "Artifact - HP",
@@ -251,6 +254,9 @@ _TUNEUP_ITEMS_BY_TAB_SUBTAB: dict[tuple[str, str], tuple[str, ...]] = {
         "Artifact - DEF",
         "Artifact - AS",
         "Artifact - CRT",
+        "Artifact Crystal - HP",
+        "Artifact Crystal - ATK",
+        "Artifact Crystal - DEF",
     ),
     ("Artifacts", "Agile"): (
         "Artifact - HP",
@@ -258,6 +264,9 @@ _TUNEUP_ITEMS_BY_TAB_SUBTAB: dict[tuple[str, str], tuple[str, ...]] = {
         "Artifact - DEF",
         "Artifact - AS",
         "Artifact - CRT",
+        "Artifact Crystal - HP",
+        "Artifact Crystal - ATK",
+        "Artifact Crystal - DEF",
     ),
 }
 _DEFAULT_SUBTAB_BY_ITEM: dict[str, str] = {
